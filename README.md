@@ -68,7 +68,7 @@ peak GPU memory).
 There are three ways, from the cheapest to the most complete. Times are for one NVIDIA RTX A4000 (16 GB).
 
 The outputs of the runs of the article are archived on Zenodo, at
-[doi:10.5281/zenodo.XXXXXXXX](https://doi.org/10.5281/zenodo.XXXXXXXX) (`BlockMaxima-FWI_results.tar.gz`, version 2.0).
+[doi:10.5281/zenodo.25191719](https://doi.org/10.5281/zenodo.25191719) (`BlockMaxima-FWI_results.tar.gz`, version 2.0).
 Extract the archive at the root of the repository and run `python -m utils.figures`:
 in about 1 min the tables come out byte for byte as in the article and the figures match it, except Fig. 5. For the
 Volve line the archive holds only the configurations, metrics and evaluation summaries of the runs, no data and no
@@ -171,7 +171,7 @@ databricks fs cp dbfs:/Volumes/<catalog>/public/volve/Seismic/VSP/Checkshots/che
 The code of this study is distributed under the MIT licence (`LICENSE`). The synthetic models and wavelets of
 `data/`, the network module, `utils/utils.py` and `deepwave-old` come from the repositories of DeepWave-KAUST and Alan
 Richardson and keep their MIT licences (`LICENSE_DeepWave-KAUST`, `deepwave-old/LICENSE`). The results archive on
-Zenodo ([doi:10.5281/zenodo.XXXXXXXX](https://doi.org/10.5281/zenodo.XXXXXXXX)) is distributed under the Creative Commons Attribution 4.0 licence.
+Zenodo ([doi:10.5281/zenodo.25191719](https://doi.org/10.5281/zenodo.25191719)) is distributed under the Creative Commons Attribution 4.0 licence.
 The Volve data are under the Equinor Open Data Licence and are not part of the repository or of the archive.
 
 ## Citation
