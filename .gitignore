@@ -1,0 +1,12 @@
+results/
+results_quick/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+deepwave-old/build/
+deepwave-old/dist/
+deepwave-old/*.egg-info/
+
+# Volve field data (Equinor Open Data Licence, not distributed): the five input files and the files prepared from
+# them by utils.volve, about 4.6 GB
+data/volve/
