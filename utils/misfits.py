@@ -12,7 +12,8 @@ loss. The names are
   proposed:    'proposed' (32 fixed random 3 x 3 filters, LeakyReLU, block maxima of 16 x 16, 8 x 8 and 4 x 4
                samples, distance of SiameseFit) and 'proposed_corrected' (with the coloured-noise correction)
   ablations:   'averages_b16', 'maxima_b16', 'maxima_prog' (no filters); 'filters32_b16', 'filters32_b8',
-               'filters32_b4' (fixed blocks); 'filters128_b16' (all 128 filters of the branch)
+               'filters32_b4' (fixed blocks); 'filters128_b16' (all 128 filters of the branch); 'mpbaep_prog'
+               (MPBAEP whose number of max-poolings is halved each time the step is halved)
   distances:   'proposed_l2', 'proposed_w2', 'proposed_awi' (the block maxima of the proposed misfit compared by
                another distance)
 
@@ -58,7 +59,7 @@ OPERATORS = {
     'proposed_awi': ('filters', 32, 'prog'),
 }
 ABLATIONS = ('averages_b16', 'maxima_b16', 'maxima_prog', 'filters32_b16', 'filters32_b8', 'filters32_b4',
-             'filters128_b16')
+             'filters128_b16', 'mpbaep_prog')
 DISTANCES = ('proposed_l2', 'proposed_w2', 'proposed_awi')
 METHODS = CLASSICAL + NETWORKS + PROPOSED + ABLATIONS + DISTANCES
 CORRECTED = ('proposed_corrected',)
@@ -263,7 +264,8 @@ class Misfit:
     with the random stream of the run, so the network is created after the data, as in the inversions of the article.
     MPBAE (Mu et al., 2026) uses q successive 2 x 2 max-poolings with stride 1, identical to a single (q + 1) x (q + 1)
     max-pooling with stride 1; q is 10 for the Overthrust and 18 for the Marmousi2 model. MPBAEP adds the shot
-    patching of the same article, with patches of 64 x 64 samples.
+    patching of the same article, with patches of 64 x 64 samples. In 'mpbaep_prog' q is halved (rounded down) each
+    time the step is halved, as the blocks of the proposed misfit.
     """
 
     def __init__(self, name, device, model='marm'):
@@ -281,8 +283,9 @@ class Misfit:
                                                 eps=SIAMESEFIT['eps'])
             else:
                 self.net.requires_grad_(False)
-        elif name in ('mpbae', 'mpbaep'):
-            self.encoder = nn.MaxPool2d(MODELS[model]['mpbae_window'], stride=1)
+        elif name in ('mpbae', 'mpbaep', 'mpbaep_prog'):
+            self.window = MODELS[model]['mpbae_window']    # q + 1
+            self.encoder = nn.MaxPool2d(self.window, stride=1)
         elif name in OPERATORS:
             kind, n_filters, blocks = OPERATORS[name]
             self.window = POOL if blocks == 'prog' else blocks
@@ -300,12 +303,20 @@ class Misfit:
                 self.encoder = nn.AvgPool2d(self.window, stride=self.window)
             else:
                 self.encoder = pool
-        self.progressive = name in OPERATORS and OPERATORS[name][2] == 'prog'
+        self.progressive = (name in OPERATORS and OPERATORS[name][2] == 'prog') or name == 'mpbaep_prog'
+        self.window0 = self.window
 
     def set_level(self, level):
         """Coarse-to-fine blocks: POOL / 2**level samples (level = number of halvings of the step so far, or the
         frequency band of the field inversion), never below MIN_WINDOW. No effect for the other misfits."""
         if not self.progressive:
+            return
+        if self.name == 'mpbaep_prog':  # q successive 2 x 2 max-poolings = one (q + 1) x (q + 1) with stride 1
+            window = max((self.window0 - 1) >> level, 1) + 1
+            if window != self.window:
+                self.window = window
+                self.encoder = nn.MaxPool2d(window, stride=1)
+                print('max-pooling %d x %d, stride 1' % (window, window), flush=True)
             return
         window = max(POOL >> level, MIN_WINDOW)
         if window != self.window:
@@ -333,7 +344,7 @@ class Misfit:
             return normalized_latent_loss(self.net, d_obs, d_sim)
         if name == 'mpbae':
             return global_latent_loss(self.encoder, d_obs, d_sim)
-        if name == 'mpbaep':
+        if name in ('mpbaep', 'mpbaep_prog'):
             return patched_latent_loss(self.encoder, d_obs, d_sim)
         if name in CORRECTED:
             if noise is None:

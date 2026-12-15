@@ -68,7 +68,7 @@ peak GPU memory).
 There are three ways, from the cheapest to the most complete. Times are for one NVIDIA RTX A4000 (16 GB).
 
 The outputs of the runs of the article are archived on Zenodo, at
-[doi:10.5281/zenodo.25191719](https://doi.org/10.5281/zenodo.25191719) (`BlockMaxima-FWI_results.tar.gz`, version 2.0).
+[doi:10.5281/zenodo.25253681](https://doi.org/10.5281/zenodo.25253681) (`BlockMaxima-FWI_results.tar.gz`, version 2.1).
 Extract the archive at the root of the repository and run `python -m utils.figures`:
 in about 1 min the tables come out byte for byte as in the article and the figures match it, except Figs. 5 and S5.
 For the Volve line the archive holds only the configurations, metrics and evaluation summaries of the runs, no data,
@@ -79,12 +79,12 @@ files) and Fig. S5 also the picks of `python -m utils.field arrivals starts` and
 three field inversions of protocol main from the horizontal velocity of the 2008 Volve model, writes them to
 `results_quick/`, and prints them next to the values of the article (`utils/quick.py`).
 
-`./run_all.sh` runs everything in order, about 96 h, and `./run_all.sh <part>` one part. Runs already finished are
+`./run_all.sh` runs everything in order, about 101 h, and `./run_all.sh <part>` one part. Runs already finished are
 skipped, so the script can be stopped and started again. `DRY=1 ./run_all.sh` prints the commands.
 
 | Part | Content | Time |
 |---|---|---|
-| `synthetic` | 275 runs: cycle skipping, step grids, ablations, low-frequency removal, noise, the control from the smooth model, and MPBAEP repeated alone for its time in Table I | 77 h |
+| `synthetic` | 294 runs: cycle skipping, step grids, ablations, low-frequency removal, noise, the control from the smooth model, and MPBAEP repeated alone for its time in Table I | 82 h |
 | `field` | preparation of the Volve line, 158 runs: step grids from the linear model, and six starting models with protocols main, above4hz, epochs10 and offsets; then L2, SiameseFit and the proposed misfit of protocol main from the horizontal model once more for their time in Table IV | 18.5 h |
 | `evaluation` | fit to the validation and held-out shots, two-way time errors at the well, first-arrival traveltime residuals | 30 min |
 | `analysis` | analyses of `utils.analysis`, on the GPU | 30 min |
@@ -175,7 +175,7 @@ databricks fs cp dbfs:/Volumes/<catalog>/public/volve/Seismic/VSP/Checkshots/che
 The code of this study is distributed under the MIT licence (`LICENSE`). The synthetic models and wavelets of
 `data/`, the network module, `utils/utils.py` and `deepwave-old` come from the repositories of DeepWave-KAUST and Alan
 Richardson and keep their MIT licences (`LICENSE_DeepWave-KAUST`, `deepwave-old/LICENSE`). The results archive on
-Zenodo ([doi:10.5281/zenodo.25191719](https://doi.org/10.5281/zenodo.25191719)) is distributed under the Creative Commons Attribution 4.0 licence.
+Zenodo ([doi:10.5281/zenodo.25253681](https://doi.org/10.5281/zenodo.25253681)) is distributed under the Creative Commons Attribution 4.0 licence.
 The Volve data are under the Equinor Open Data Licence and are not part of the repository or of the archive.
 
 ## Citation

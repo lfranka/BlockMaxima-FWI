@@ -37,9 +37,9 @@ from utils.utils import ComputeSSIM
 # step of 10 m/s with its eps (noise test of the supplementary material).
 STEPS = {
     'over': {'l2': 10, 'l2_multiscale': 40, 'huber': 10, 'envelope': 2.5, 'w2': 5, 'awi': 10, 'mpbae': 20,
-             'mpbaep': 40, 'siamesefit': 40, 'proposed_l2': 10, 'proposed_w2': 10, 'proposed_awi': 10},
+             'mpbaep': 40, 'mpbaep_prog': 40, 'siamesefit': 40, 'proposed_l2': 10, 'proposed_w2': 10, 'proposed_awi': 10},
     'marm': {'l2': 10, 'l2_multiscale': 10, 'huber': 10, 'envelope': 2.5, 'w2': 5, 'awi': 5, 'mpbae': 40,
-             'mpbaep': 50, 'siamesefit': 50, 'proposed_l2': 50, 'proposed_w2': 10, 'proposed_awi': 10},
+             'mpbaep': 50, 'mpbaep_prog': 50, 'siamesefit': 50, 'proposed_l2': 50, 'proposed_w2': 10, 'proposed_awi': 10},
 }
 EPS = {'l2': 1e-8, 'huber': 1e-8, 'envelope': 1e-8, 'awi': 1e-8, 'mpbae': 1e-8}  # 1e-22 for every other misfit
 SMOOTH_STEP = 10.0

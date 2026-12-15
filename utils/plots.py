@@ -9,6 +9,7 @@ from utils.utils import loadtruemodel
 
 NAMES = {'l2': 'L2', 'l2_multiscale': 'Multiscale L2', 'huber': 'Huber', 'envelope': 'Envelope', 'w2': 'W$_2$',
          'awi': 'AWI', 'siamesefit': 'SiameseFit', 'siamesefit_untrained': 'SiameseFit, untrained', 'mpbae': 'MPBAE', 'mpbaep': 'MPBAEP',
+         'mpbaep_prog': 'MPBAEP, q halved',
          'proposed': 'Proposed', 'proposed_corrected': 'Proposed, corrected',
          'averages_b16': 'Averages, 16 x 16', 'maxima_b16': 'Maxima, 16 x 16', 'maxima_prog': 'Maxima, 16 to 4',
          'filters32_b16': '32 filters, 16 x 16', 'filters32_b8': '32 filters, 8 x 8', 'filters32_b4': '32 filters, 4 x 4',

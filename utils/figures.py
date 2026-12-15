@@ -321,8 +321,9 @@ def fig_cycle_curves():
 SH = r'16$\to$4'
 ABLATION_ROWS = [('32 filters', '16', 'filters32_b16'), ('', '8', 'filters32_b8'), ('', '4', 'filters32_b4'),
                  ('Proposed', SH, 'proposed')]
+SHQ = r'$q\to q/4$'
 OPERATOR_ROWS = [('Averages', '16', 'averages_b16'), ('Maxima', '16', 'maxima_b16'), ('', SH, 'maxima_prog'),
-                 ('MPBAE', '--', 'mpbae'), None,
+                 ('MPBAE', '--', 'mpbae'), ('MPBAEP', '--', 'mpbaep'), ('', SHQ, 'mpbaep_prog'), None,
                  ('32 filters', '16', 'filters32_b16'), ('128 filters', '16', 'filters128_b16'), None,
                  ('Proposed', SH, 'proposed')]
 

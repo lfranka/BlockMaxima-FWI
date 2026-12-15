@@ -67,12 +67,14 @@ if want synthetic; then
     for lr in 5 10 20 40; do fwi --model $model --method awi --lr $lr; done
     for lr in 10 20 40; do fwi --model $model --method l2 --multiscale --lr $lr; done
     # ablations (tab_ablation, fig_schedule_curves, tab_supp_operators, tab_supp_siamesefit, tab_supp_maxima):
-    # operators and blocks, the SiameseFit network without training, the block maxima compared by other distances
-    methods="filters32_b16 averages_b16 maxima_b16 filters128_b16 siamesefit_untrained proposed_l2 proposed_w2 proposed_awi"
-    [ $model = marm ] && methods="$methods filters32_b8 filters32_b4 maxima_prog"
+    # operators and blocks, the SiameseFit network without training, the block maxima compared by other distances;
+    # MPBAEP with the number of max-poolings halved with the step, five seeds as MPBAEP
+    methods="filters32_b16 filters32_b8 filters32_b4 averages_b16 maxima_b16 maxima_prog filters128_b16"
+    methods="$methods siamesefit_untrained proposed_l2 proposed_w2 proposed_awi"
     for method in $methods; do
       for seed in 0 1 2; do fwi --model $model --method $method --seed $seed; done
     done
+    for seed in 0 1 2 3 4; do fwi --model $model --method mpbaep_prog --seed $seed; done
     # data without the frequencies below 3 and 5 Hz (tab_lowcut, fig_lowcut_curves, fig_supp_multiscale)
     for cut in 3 5; do
       fwi --model $model --method l2 --lowcut $cut
