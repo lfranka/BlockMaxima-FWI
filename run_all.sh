@@ -144,13 +144,21 @@ if want field; then
     fld --protocol epochs10 --method proposed_corrected --start $start
     fld --protocol offsets --method proposed --start $start
   done
+  # L2, SiameseFit and the proposed misfit of protocol main from the horizontal model once more, each alone on the
+  # GPU, for the time and peak memory of tab_field
+  T="${BMFWI_RESULTS:-results}/volve/timing/vh2008"
+  fld --protocol main --method l2 --start vh2008 --out "$T/l2_lr5"
+  fld --protocol main --method siamesefit --start vh2008 --out "$T/siamesefit_lr2"
+  fld --protocol main --method proposed --start vh2008 --out "$T/proposed_lr2"
 fi
 
-# fit to the validation shots (step grids) and to the held-out shots, two-way time errors at the well
+# fit to the validation shots (step grids) and to the held-out shots, two-way time errors at the well,
+# first-arrival traveltime residuals of the held-out shots (fig_supp_arrivals, fig_supp_arrival_picks)
 if want evaluation; then
   run $PY -W ignore -m utils.field validation
   for target in starts main above4hz epochs10 offsets; do run $PY -W ignore -m utils.field heldout $target; done
   for target in starts main epochs10 offsets; do run $PY -W ignore -m utils.field well $target; done
+  for target in starts main; do run $PY -W ignore -m utils.field arrivals $target; done
 fi
 
 # ----------------------------------------------------------------------------- analyses, figures and tables

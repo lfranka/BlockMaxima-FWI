@@ -66,6 +66,11 @@ GRAD_SMOOTH_V = 2000.0            # m/s
 SMOOTH_WAVELENGTHS = 1.0          # full width at half maximum of the gradient smoothing, in wavelengths
 ILLUM_SIDE, ILLUM_DEPTH, ILLUM_TAPER = 1000.0, 2500.0, 500.0   # m
 GAP = 0.15                        # s before the direct wave in the water
+ARRIVAL_BAND = (3.0, 10.0)        # Hz, band of the first-break picks
+ARRIVAL_THRESHOLD = 0.1           # first break: the envelope reaches this fraction of its maximum in the window
+ARRIVAL_BINS = tuple(range(4500, 8501, 500))   # m, offset bins of the traveltime residuals; at shorter offsets
+                                                # the first arrivals of the slow models fall in the mute, at
+                                                # longer ones only the shots at the ends of the line contribute
 BANDS3 = ((3.0, 5.0), (3.0, 7.0), (3.0, 10.0))
 PROTOCOLS = {
     'main': dict(bands=BANDS3, epochs=(30, 10, 10), offset_ramp=None),
@@ -407,8 +412,9 @@ def twt_error(model, param, depth=2000.0, interval=250.0):
 
 
 def well(models, out):
-    """Two-way time errors (ms) at 2.06 km of each model against the check-shot, with the epsilon and with the delta
-    conversion (twt_error). Writes <out>/checkshot_summary.json, {key: {'epsilon_ms', 'delta_ms'}}, keeping the
+    """Two-way time errors (ms) at 2.06 km and at 1.03 km (the first level of the check-shot below 84 m) of each
+    model against the check-shot, with the epsilon and with the delta conversion (twt_error). Writes
+    <out>/checkshot_summary.json, {key: {'epsilon_ms', 'delta_ms', 'epsilon_1km_ms', 'delta_1km_ms'}}, keeping the
     entries already there."""
     os.makedirs(out, exist_ok=True)
     path_out = os.path.join(out, 'checkshot_summary.json')
@@ -417,10 +423,88 @@ def well(models, out):
     dlt = np.load(os.path.join(volve.MODELS_DIR, 'delta2008.npy'))
     for spec in models:
         m = volve.starting_model(spec).astype(np.float64)
-        e = summary[run_key(spec)] = {'epsilon_ms': 1000 * twt_error(m, eps), 'delta_ms': 1000 * twt_error(m, dlt)}
-        print('%-36s two-way time error at 2.06 km: %+.0f ms (epsilon), %+.0f ms (delta)'
-              % (run_key(spec), e['epsilon_ms'], e['delta_ms']), flush=True)
+        e = summary[run_key(spec)] = {'epsilon_ms': 1000 * twt_error(m, eps), 'delta_ms': 1000 * twt_error(m, dlt),
+                                      'epsilon_1km_ms': 1000 * twt_error(m, eps, 1000.0),
+                                      'delta_1km_ms': 1000 * twt_error(m, dlt, 1000.0)}
+        print('%-36s two-way time error at 1.03 / 2.06 km: %+.0f / %+.0f ms (epsilon), %+.0f / %+.0f ms (delta)'
+              % (run_key(spec), e['epsilon_1km_ms'], e['epsilon_ms'], e['delta_1km_ms'], e['delta_ms']), flush=True)
     json.dump(summary, open(path_out, 'w'), indent=1)
+    return summary
+
+
+def first_breaks(d, prep, P, shot):
+    """First-break times (s) of the traces of one shot, d [nt, 1, nrec]: the first sample at which the envelope of
+    P d (EarlyArrivals in ARRIVAL_BAND, muted GAP s before the direct wave) reaches ARRIVAL_THRESHOLD of its maximum
+    before the mute; -1 on flagged traces. The same picker is applied to observed and simulated records."""
+    from scipy.signal import hilbert
+    dt = float(prep['dt'])
+    x = P(d, shot)[:, 0].double().cpu().numpy()
+    nt = x.shape[0]
+    env = np.abs(hilbert(x, N=2 * nt, axis=0))[:nt]          # zero padding: no wrap-around of the late arrivals
+    i_end = np.floor((prep['t_direct'][shot] - GAP - volve.MUTE_TAPER) / dt).astype(int)
+    t = np.full(x.shape[1], -1.0)
+    for r in range(x.shape[1]):
+        if prep['valid'][shot, r] and i_end[r] > 0:
+            e = env[:i_end[r] + 1, r]
+            if e.max() > 0:
+                t[r] = np.argmax(e >= ARRIVAL_THRESHOLD * e.max()) * dt
+    return t
+
+
+def arrival_stats(res, ok, off):
+    """Median and quartiles of the residuals res [shot, receiver] (ms) over the traces ok, in the offset bins
+    ARRIVAL_BINS of the offsets off (m); bins with fewer than 10 traces are left out."""
+    bins = np.asarray(ARRIVAL_BINS, float)
+    k_bin = np.digitize(off, bins) - 1
+    stats = {'offset_m': [], 'median_ms': [], 'q25_ms': [], 'q75_ms': [], 'traces': []}
+    for b in range(len(bins) - 1):
+        sel = ok & (k_bin == b)
+        if sel.sum() < 10:
+            continue
+        q25, q50, q75 = np.percentile(res[sel], [25, 50, 75])
+        for key, v in zip(stats, (0.5 * (bins[b] + bins[b + 1]), q50, q25, q75, int(sel.sum()))):
+            stats[key].append(float(v) if key != 'traces' else v)
+    return stats
+
+
+def first_arrivals(models, out, data='heldout', device='cuda'):
+    """Traveltime residuals of the first arrivals of each model (a name of utils.volve.STARTS or the path of a
+    model_final.npy): first break of the simulated record minus that of the observed record (first_breaks), trace by
+    trace, positive when the model is slow, and their quartiles in the offset bins ARRIVAL_BINS. The simulated
+    records use the broadband wavelet estimated in the model, as in shot_fit. Writes
+    <out>/first_arrivals_summary.json, {key: {'offset_m', 'median_ms', 'q25_ms', 'q75_ms', 'traces'}} (one value
+    per bin, centre of the bin in offset_m), keeping the entries already there, and the picks of every trace in
+    <out>/first_arrivals_picks.npz (t_obs [shot, receiver] and one array per key, in s; not in the results archive,
+    as they come from the field data)."""
+    os.makedirs(out, exist_ok=True)
+    path_out = os.path.join(out, 'first_arrivals_summary.json')
+    summary = json.load(open(path_out)) if os.path.exists(path_out) else {}
+    prep = np.load(volve.PREPARED[data])
+    dt = float(prep['dt'])
+    x_s, x_r = volve.geometry(prep, device)
+    off = np.abs(prep['gx'] - prep['sx'][:, None])
+    d_all = torch.tensor(prep['d_obs'], device=device)
+    P = volve.EarlyArrivals(prep, ARRIVAL_BAND, GAP, device)
+    with torch.no_grad():
+        t_obs = np.array([first_breaks(d_all[:, i:i + 1], prep, P, i) for i in range(len(off))])
+    path_picks = os.path.join(out, 'first_arrivals_picks.npz')
+    picks = dict(np.load(path_picks)) if os.path.exists(path_picks) else {}
+    picks['t_obs'] = t_obs
+    for spec in models:
+        name = run_key(spec)
+        m = torch.tensor(volve.starting_model(spec).astype(np.float64).astype(np.float32), device=device)
+        src = torch.tensor(broadband_wavelet(m, prep, x_s, x_r, device), device=device).view(-1, 1, 1)
+        with torch.no_grad():
+            t_sim = np.array([first_breaks(propagator(m, volve.DX)(src, x_s[i:i + 1], x_r[i:i + 1], dt), prep, P, i)
+                              for i in range(len(off))])
+        res = 1000 * (t_sim - t_obs)
+        ok = (t_obs >= 0) & (t_sim >= 0)
+        summary[name] = stats = arrival_stats(res, ok, off)
+        print('%-36s median first-arrival residual %s ms' % (name, ' '.join('%+.0f' % v for v in stats['median_ms'])),
+              flush=True)
+        json.dump(summary, open(path_out, 'w'), indent=1)
+        picks[name] = t_sim
+        np.savez(path_picks, **picks)
     return summary
 
 
@@ -430,12 +514,13 @@ Evaluations (positional arguments, after the runs):
     python -m utils.field heldout starts          fit of the starting models to the held-out shots
     python -m utils.field validation              fit to the validation shots of the step grids (lin3500, epochs10)
     python -m utils.field well <protocol>|starts  two-way time errors at well 15/9-19 SR
+    python -m utils.field arrivals <protocol>|starts  first-arrival traveltime residuals on the held-out shots
 """
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__ + EVALUATIONS, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('evaluation', nargs='*', help='heldout <protocol>|starts, validation, or well <protocol>|starts')
+    p.add_argument('evaluation', nargs='*', help='heldout|well|arrivals <protocol>|starts, or validation')
     p.add_argument('--method', choices=list(METHODS))
     p.add_argument('--start', default='vh2008', help='name of utils.volve.STARTS or path to a .npy')
     p.add_argument('--protocol', default='main', choices=list(PROTOCOLS))
@@ -452,13 +537,15 @@ def main():
             models = [m for m in sorted(glob.glob(os.path.join(RESULTS, 'epochs10', 'lin3500', '*', 'model_final.npy')))
                       if '_seed' not in m]
             shot_fit(models, os.path.join(RESULTS, 'epochs10'), data='validation')
-        elif kind in ('heldout', 'well') and target:
+        elif kind in ('heldout', 'well', 'arrivals') and target:
             models = list(volve.STARTS) if target == 'starts' else protocol_runs(target)
             out = os.path.join(RESULTS, target)
             if kind == 'heldout':
                 shot_fit(models, out)
-            else:
+            elif kind == 'well':
                 well(models, out)
+            else:
+                first_arrivals(models, out)
         else:
             p.error('unknown evaluation: %s' % ' '.join(a.evaluation))
         return
