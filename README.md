@@ -1,7 +1,7 @@
 # BlockMaxima-FWI
 
-Code and run configurations for the manuscript "A Low-Cost Training-Free Misfit Function for Full-Waveform Inversion
-Robust to Cycle Skipping" (Queiroz, Silveira, Macedo and de Figueiredo).
+Code and run configurations for the manuscript "Training-Free Multiscale Feature Misfit for Cycle-Skipping Mitigation
+in Full-Waveform Inversion" (Queiroz, Silveira, Macedo and de Figueiredo).
 
 The proposed misfit passes the observed and simulated records through a fixed operator: 32 random 3 x 3 filters that
 are never trained, a leaky rectifier and block maxima of 16 x 16 samples, which shrink to 8 x 8 and 4 x 4 each time
@@ -181,8 +181,8 @@ The Volve data are under the Equinor Open Data Licence and are not part of the r
 ## Citation
 
 ```
-L. K. F. Queiroz, J. R. B. Silveira, D. L. Macedo and J. J. S. de Figueiredo, "A Low-Cost Training-Free Misfit
-Function for Full-Waveform Inversion Robust to Cycle Skipping," manuscript, 2026.
+L. K. F. Queiroz, J. R. B. Silveira, D. L. Macedo and J. J. S. de Figueiredo, "Training-Free Multiscale Feature
+Misfit for Cycle-Skipping Mitigation in Full-Waveform Inversion," manuscript, 2026.
 ```
 
 The reference will be completed after publication.
