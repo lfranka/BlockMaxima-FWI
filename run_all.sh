@@ -152,6 +152,22 @@ if want field; then
   fld --protocol main --method l2 --start vh2008 --out "$T/l2_lr5"
   fld --protocol main --method siamesefit --start vh2008 --out "$T/siamesefit_lr2"
   fld --protocol main --method proposed --start vh2008 --out "$T/proposed_lr2"
+  # reverse-time migration in the starting models and in the models of protocol main from the horizontal and the linear
+  # models: the stack of all offsets (seed 0, fig_field_rtm), then ten offset classes of 500 m up to 5 km (three seeds,
+  # fig_supp_rtm_gathers and tab_supp_field_rtm); the images are derived from the Volve data and are not archived
+  R="${BMFWI_RESULTS:-results}/volve/rtm"
+  seed0="vp2008=start:vp2008"
+  seeds=""
+  for start in vh2008 lin3500; do
+    seed0="$seed0 $start=start:$start"
+    for method in l2 siamesefit proposed; do seed0="$seed0 ${method}_$start=run:$method:$start"; done
+    for method in siamesefit proposed; do
+      for seed in 1 2; do seeds="$seeds ${method}_${start}_s$seed=run:$method:$start:$seed"; done
+    done
+  done
+  run $PY -W ignore -m utils.volve_rtm --skip-existing --out "$R/stack" --models $seed0
+  run $PY -W ignore -m utils.volve_rtm --skip-existing --out "$R/gathers" --models $seed0 $seeds \
+    --classes 0-500,500-1000,1000-1500,1500-2000,2000-2500,2500-3000,3000-3500,3500-4000,4000-4500,4500-5000
 fi
 
 # fit to the validation shots (step grids) and to the held-out shots, two-way time errors at the well,
@@ -161,12 +177,14 @@ if want evaluation; then
   for target in starts main above4hz epochs10 offsets; do run $PY -W ignore -m utils.field heldout $target; done
   for target in starts main epochs10 offsets; do run $PY -W ignore -m utils.field well $target; done
   for target in starts main; do run $PY -W ignore -m utils.field arrivals $target; done
+  R="${BMFWI_RESULTS:-results}/volve/rtm"
+  run $PY -W ignore -m utils.volve_rtm_eval --root "$R/gathers" --out "$R/moveout.json"
 fi
 
 # ----------------------------------------------------------------------------- analyses, figures and tables
 if want analysis; then
   run $PY -W ignore -m utils.analysis all
-  run $PY -W ignore -m utils.analysis time_shift gradients siamese --model marm --seeds 1 2    # Table S15
+  run $PY -W ignore -m utils.analysis time_shift gradients siamese --model marm --seeds 1 2    # Table S16
   run $PY -W ignore -m utils.analysis time_shift gradients siamese --model over --seeds 0 1 2
 fi
 if want figures; then

@@ -27,7 +27,9 @@ import torch  # noqa: E402
 import torch.nn as nn  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
 
-from utils import field, fwi, protocol, volve  # noqa: E402
+from scipy.ndimage import uniform_filter1d  # noqa: E402
+
+from utils import field, fwi, protocol, volve, volve_rtm, volve_rtm_eval  # noqa: E402
 from utils.misfits import to_image  # noqa: E402
 from utils.utils import ComputeSSIM, create_window, loadtruemodel  # noqa: E402
 
@@ -796,12 +798,12 @@ FIELD_PROFILES = [('start', 'Starting model', '0.35', ':'), ('l2', 'L2', '#00000
                   ('proposed', 'Proposed', STYLE['proposed'][1], '-')]
 
 
-def fig_field():
-    """Fig. 5: starting and inverted models (protocol 'main', seed 0) from three starting models, 3-11 km and the
-    upper 3 km, with the position of well 15/9-19 SR, and in the last column the vertical velocity of each model at
-    the well (model / sqrt(1 + 2 epsilon) of the 2008 model) against the interval velocity of the check-shot. Needs
-    the model_final.npy of the runs (not in the archive of the results) and the check-shot (data/volve)."""
-    rows = ('vh2008', 'scale90', 'lin3500')
+def fig_field(rows=('vh2008', 'lin3500'), out='fig_field'):
+    """Fig. 5: starting and inverted models (protocol 'main', seed 0) from the horizontal and the linear starting
+    models, 3-11 km and the upper 3 km, with the position of well 15/9-19 SR, and in the last column the vertical
+    velocity of each model at the well (model / sqrt(1 + 2 epsilon) of the 2008 model) against the interval velocity of
+    the check-shot; fig_supp_field_scale90 (Fig. S6), the same from the model scaled by 0.90. Needs the
+    model_final.npy of the runs (not in the archive of the results) and the check-shot (data/volve)."""
     cols = ('start', 'l2', 'siamesefit', 'proposed')
     x0, x1, zmax = 3000.0, 11000.0, 3000.0
     ix0, ix1, iz1 = int(x0 / volve.DX), int(x1 / volve.DX), int(zmax / volve.DX)
@@ -810,9 +812,11 @@ def fig_field():
     z = np.arange(volve.NZ) * volve.DX / 1e3
     zl, tl = checkshot_levels()
     v_cs = 2 * np.diff(zl) / np.diff(tl)                         # interval velocity of the check-shot (m/s)
-    fig = plt.figure(figsize=(WIDTH, 3.55))
+    row_h, top_in, bottom_in = 0.70, 0.25, 0.60           # inches; three rows of 0.742 were 3.55 in high
+    height = row_h * (len(rows) + 0.32 * (len(rows) - 1)) + top_in + bottom_in
+    fig = plt.figure(figsize=(WIDTH, height))
     gs = fig.add_gridspec(len(rows), 7, width_ratios=[1, 1, 1, 1, 0.06, 0.42, 0.62], hspace=0.32, wspace=0.06,
-                          left=0.07, right=0.99, top=0.93, bottom=0.17)
+                          left=0.07, right=0.99, top=1 - top_in / height, bottom=bottom_in / height)
     ext = [x0 / 1e3, x1 / 1e3, zmax / 1e3, 0]
     nc = len(cols) + 1
     for i, s in enumerate(rows):
@@ -854,7 +858,134 @@ def fig_field():
     handles = [matplotlib.lines.Line2D([], [], color='k', lw=1.8, alpha=0.35, label='Check-shot')] + \
         [matplotlib.lines.Line2D([], [], color=c, ls=ls, lw=1.0, label=n) for _, n, c, ls in FIELD_PROFILES]
     fig.legend(handles=handles, loc='lower center', ncol=5, fontsize=7, frameon=False, bbox_to_anchor=(0.55, -0.01))
-    save(fig, 'fig_field')
+    save(fig, out)
+
+
+def fig_supp_field_scale90():
+    fig_field(('scale90',), 'fig_supp_field_scale90')
+
+
+RTM_MODELS = ('start', 'l2', 'siamesefit', 'proposed')
+RTM_STARTS = ('vh2008', 'lin3500')
+
+
+def rtm_name(start, method, seed=0):
+    """Folder of a model in the outputs of utils.volve_rtm: <start> or <method>_<start>[_s<seed>]."""
+    return start if method == 'start' else '%s_%s%s' % (method, start, '_s%d' % seed if seed else '')
+
+
+def fig_field_rtm():
+    """Fig. 6: reverse-time migration (utils.volve_rtm, results/volve/rtm/stack) in the starting models and in the
+    models inverted from them (seed 0), Laplacian of the stack with a gain proportional to depth, each image clipped
+    at the 98th percentile of its absolute value, with the position of well 15/9-19 SR. The images are derived from
+    the Volve data and are not in the archive of the results."""
+    x0, x1, z0, z1 = 3.0, 11.0, 0.3, 3.5        # km
+    nc = len(RTM_MODELS)
+    row_h, top_in, bottom_in = 0.65, 0.25, 0.42
+    height = row_h * (len(RTM_STARTS) + 0.22 * (len(RTM_STARTS) - 1)) + top_in + bottom_in
+    fig = plt.figure(figsize=(WIDTH, height))
+    gs = fig.add_gridspec(len(RTM_STARTS), nc, hspace=0.22, wspace=0.06, left=0.07, right=0.99,
+                          top=1 - top_in / height, bottom=bottom_in / height)
+    for i, s in enumerate(RTM_STARTS):
+        for j, m in enumerate(RTM_MODELS):
+            img = np.load(field_dir('rtm', 'stack', rtm_name(s, m), 'stack_lap.npy')).astype(np.float64)
+            nz, nx = img.shape
+            z = np.arange(nz) * volve_rtm.DX_IMAGE / 1e3
+            x = np.arange(nx) * volve_rtm.DX_IMAGE / 1e3
+            img = img * z[:, None]
+            img[z < z0] = 0.0
+            sel = (z > z0)[:, None] & ((x > x0) & (x < x1))[None, :]
+            c = np.percentile(np.abs(img[sel]), 98)
+            a = fig.add_subplot(gs[i, j])
+            a.imshow(img, cmap='gray', vmin=-c, vmax=c, extent=[x[0], x[-1], z[-1], z[0]], aspect='auto',
+                     interpolation='bilinear')
+            a.axvline(volve.WELL_X / 1e3, color='tab:red', lw=0.7, ls='--')
+            a.set_xlim(x0, x1)
+            a.set_ylim(z1, z0)
+            a.set_title('(%s)%s' % (LETTERS[i * nc + j], ' ' + FIELD_NAMES[m] if i == 0 else ''), loc='left',
+                        fontsize=8, pad=2)
+            a.tick_params(labelsize=7)
+            if j == 0:
+                a.set_ylabel('%s\nDepth (km)' % dict(FIELD_STARTS)[s], fontsize=7)
+            else:
+                a.set_yticklabels([])
+            if i == len(RTM_STARTS) - 1:
+                a.set_xlabel('Distance (km)', fontsize=7)
+            else:
+                a.set_xticklabels([])
+    save(fig, 'fig_field_rtm')
+
+
+RTM_GATHER_X = (6.0, 7.0, 8.0, 9.0)       # km
+
+
+def fig_supp_rtm_gathers():
+    """Fig. S7: common-image gathers of the reverse-time migrations (results/volve/rtm/gathers: ten offset
+    classes of 500 m from 0 to 5 km) at RTM_GATHER_X, mean of nine traces, each trace scaled by its rms over 500 m;
+    the 2008 vertical model and, from the horizontal and the linear starting models, the starting and inverted models
+    (seed 0). The images are derived from the Volve data and are not in the archive of the results."""
+    z0, z1 = 1.5, 3.6
+    cols = [('vp2008', 'start')] + [(None, m) for m in RTM_MODELS]
+    fig = plt.figure(figsize=(WIDTH, 4.0))
+    gs = fig.add_gridspec(len(RTM_STARTS), len(cols), hspace=0.25, wspace=0.08, left=0.07, right=0.99, top=0.94,
+                          bottom=0.1)
+    k = 0
+    for i, s in enumerate(RTM_STARTS):
+        for j, (fixed, m) in enumerate(cols):
+            if fixed is not None and i > 0:
+                continue
+            name = fixed if fixed is not None else rtm_name(s, m)
+            cls = np.load(field_dir('rtm', 'gathers', name, 'classes_lap.npy')).astype(np.float64)
+            K, nz, nx = cls.shape
+            z = np.arange(nz) * volve_rtm.DX_IMAGE / 1e3
+            panels = []
+            for xc in RTM_GATHER_X:
+                c = int(round(xc * 1e3 / volve_rtm.DX_IMAGE))
+                g = cls[:, :, c - volve_rtm_eval.NX_AVG // 2:c + volve_rtm_eval.NX_AVG // 2 + 1].mean(2)
+                g = g / (np.sqrt(uniform_filter1d(g ** 2, int(round(volve_rtm_eval.AGC / volve_rtm_eval.DX)),
+                                                  axis=-1)) + 1e-30)
+                panels += [g, np.zeros((2, nz))]
+            G = np.concatenate(panels[:-1], 0).T
+            a = fig.add_subplot(gs[i, j])
+            a.imshow(G, cmap='gray', vmin=-2, vmax=2, extent=[0, G.shape[1], z[-1], z[0]], aspect='auto',
+                     interpolation='nearest')
+            a.set_ylim(z1, z0)
+            a.set_xticks([K / 2 + n * (K + 2) for n in range(len(RTM_GATHER_X))])
+            a.set_xticklabels(['%g' % v for v in RTM_GATHER_X])
+            for zz in volve_rtm_eval.Z_RANGE:
+                a.axhline(zz, color='tab:red', lw=0.5, ls=':')
+            label = 'Vertical, 2008' if fixed is not None else FIELD_NAMES[m]
+            a.set_title('(%s) %s' % (LETTERS[k], label) if (i == 0 or fixed is None) else '', loc='left',
+                        fontsize=8, pad=2)
+            k += 1
+            a.tick_params(labelsize=7)
+            if j == 0 or (j == 1 and i > 0):
+                a.set_ylabel('%sDepth (km)' % ('' if fixed is not None else dict(FIELD_STARTS)[s] + '\n'), fontsize=7)
+            else:
+                a.set_yticklabels([])
+            if i == len(RTM_STARTS) - 1 or fixed is not None:
+                a.set_xlabel('Distance (km)', fontsize=7)
+    save(fig, 'fig_supp_rtm_gathers')
+
+
+def table_field_rtm():
+    """Table S11: residual moveout (m) of the common-image gathers between 2.0 and 3.5 km
+    (utils.volve_rtm_eval, results/volve/rtm/moveout.json), mean and sample standard deviation over the three seeds of
+    SiameseFit and the proposed misfit."""
+    mo = json.load(open(field_dir('rtm', 'moveout.json')))['models']
+
+    def cell(s, m):
+        seeds = FIELD_SEEDS if m in ('siamesefit', 'proposed') else (0,)
+        v = np.array([mo[rtm_name(s, m, k)]['moveout_m'] for k in seeds])
+        return '%.1f' % v[0] if len(v) == 1 else '%.1f $\\pm$ %.1f' % (v.mean(), v.std(ddof=1))
+
+    lines = ['\\begin{tabular}{lcccc}', '\\hline',
+             'Starting model & ' + ' & '.join(FIELD_NAMES[m] for m in RTM_MODELS) + ' \\\\', '\\hline']
+    for s in RTM_STARTS:
+        lines.append(dict(FIELD_STARTS)[s] + ' & ' + ' & '.join(cell(s, m) for m in RTM_MODELS) + ' \\\\')
+    lines.append('Vertical, 2008 & %.1f & & & \\\\' % mo['vp2008']['moveout_m'])
+    lines += ['\\hline', '\\end{tabular}']
+    write_table('tab_supp_field_rtm', lines)
 
 
 def fig_supp_arrivals():
@@ -1520,7 +1651,9 @@ def fig_method():
 # ----------------------------------------------------------------------------- map of the article
 
 # drawn with the default style
-METHOD_FIGURES = {'fig_fwi_loop': fig_fwi_loop, 'fig_method': fig_method, 'fig_field': fig_field}
+METHOD_FIGURES = {'fig_fwi_loop': fig_fwi_loop, 'fig_method': fig_method, 'fig_field': fig_field,
+                  'fig_field_rtm': fig_field_rtm, 'fig_supp_field_scale90': fig_supp_field_scale90,
+                  'fig_supp_rtm_gathers': fig_supp_rtm_gathers}
 FIGURES = {
     # article
     'fig_cycle_models': fig_cycle_models, 'fig_cycle_curves': fig_cycle_curves, 'tab_cycle': table_cycle,
@@ -1538,6 +1671,7 @@ FIGURES = {
     'tab_supp_classical_check': table_supp_classical_check, 'tab_supp_field_protocols': table_field_protocols,
     'tab_supp_field_steps': table_field_steps, 'tab_supp_field_well': table_field_well,
     'fig_supp_arrivals': fig_supp_arrivals, 'fig_supp_arrival_picks': fig_supp_arrival_picks,
+    'tab_supp_field_rtm': table_field_rtm,
 }
 
 

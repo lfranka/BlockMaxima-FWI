@@ -21,6 +21,7 @@ data from six starting models.
 | `utils/fwi.py` | synthetic inversions |
 | `utils/volve.py` | check, extraction and preparation of the Volve line, starting models, first-arrival delays |
 | `utils/field.py` | field inversions and their evaluation: fit to the validation and held-out shots, two-way time error at the well, first-arrival traveltime residuals |
+| `utils/volve_rtm.py`, `utils/volve_rtm_eval.py` | reverse-time migration of the Volve line in the starting and inverted models, and residual moveout of its common-image gathers |
 | `utils/analysis.py` | analyses of the block size, the data domain, the Method figures and the check of W2 and AWI |
 | `utils/figures.py` | every figure and table of the article and its supplementary material |
 | `utils/quick.py`, `utils/quick_reference.json` | comparison of the quick check of `run_all.sh` with the runs of the article |
@@ -55,6 +56,7 @@ The default step and Adam epsilon of each misfit are those of the article (`util
 results/<model>_<init>[_<test>]/<method>[_lr<step>]/seed<k>/          synthetic runs
 results/volve/<protocol>/<start>/<method>_lr<step>[_seed<k>]/        field runs
 results/volve/<protocol>/*_summary.json, results/volve/starts/        evaluations of the field models
+results/volve/rtm/                                                    reverse-time migrations and their residual moveout
 results/analysis/                                                     analyses
 results/paper/figures/, results/paper/tables/                         figures and tables of the article
 ```
@@ -70,23 +72,25 @@ There are three ways, from the cheapest to the most complete. Times are for one 
 The outputs of the runs of the article are archived on Zenodo, at
 [doi:10.5281/zenodo.25253681](https://doi.org/10.5281/zenodo.25253681) (`BlockMaxima-FWI_results.tar.gz`, version 2.1).
 Extract the archive at the root of the repository and run `python -m utils.figures`:
-in about 1 min the tables come out byte for byte as in the article and the figures match it, except Figs. 5 and S5.
-For the Volve line the archive holds only the configurations, metrics and evaluation summaries of the runs, no data,
-no velocity models and no picks, so Fig. 5 needs the field runs of protocol main (`./run_all.sh field`, with the Volve
-files) and Fig. S5 also the picks of `python -m utils.field arrivals starts` and `arrivals main`.
+in about 1 min the tables come out byte for byte as in the article and the figures match it, except Figs. 5, 6, S5,
+S6 and S7 and Table S11. For the Volve line the archive holds only the configurations, metrics and evaluation summaries
+of the runs, no data, no velocity models, no picks and no migrated images, so Figs. 5 and S6 need the field runs of
+protocol main (`./run_all.sh field`, with the Volve files), Fig. S5 also the picks of
+`python -m utils.field arrivals starts` and `arrivals main`, and Figs. 6 and S7 and Table S11 the reverse-time
+migrations at the end of `./run_all.sh field` and their residual moveout (`./run_all.sh evaluation`).
 
 `./run_all.sh quick` checks the code in about 4 h. It runs seed 0 of every misfit of Table I on both models and the
 three field inversions of protocol main from the horizontal velocity of the 2008 Volve model, writes them to
 `results_quick/`, and prints them next to the values of the article (`utils/quick.py`).
 
-`./run_all.sh` runs everything in order, about 101 h, and `./run_all.sh <part>` one part. Runs already finished are
+`./run_all.sh` runs everything in order, about 102 h, and `./run_all.sh <part>` one part. Runs already finished are
 skipped, so the script can be stopped and started again. `DRY=1 ./run_all.sh` prints the commands.
 
 | Part | Content | Time |
 |---|---|---|
 | `synthetic` | 294 runs: cycle skipping, step grids, ablations, low-frequency removal, noise, the control from the smooth model, and MPBAEP repeated alone for its time in Table I | 82 h |
-| `field` | preparation of the Volve line, 158 runs: step grids from the linear model, and six starting models with protocols main, above4hz, epochs10 and offsets; then L2, SiameseFit and the proposed misfit of protocol main from the horizontal model once more for their time in Table IV | 18.5 h |
-| `evaluation` | fit to the validation and held-out shots, two-way time errors at the well, first-arrival traveltime residuals | 30 min |
+| `field` | preparation of the Volve line, 158 runs: step grids from the linear model, and six starting models with protocols main, above4hz, epochs10 and offsets; then L2, SiameseFit and the proposed misfit of protocol main from the horizontal model once more for their time in Table IV, and the reverse-time migrations of Figs. 6 and S7 | 19.5 h |
+| `evaluation` | fit to the validation and held-out shots, two-way time errors at the well, first-arrival traveltime residuals, residual moveout of the migrated gathers | 30 min |
 | `analysis` | analyses of `utils.analysis`, on the GPU | 30 min |
 | `figures` | figures and tables in `results/paper` | 1 min |
 | `quick` | seed 0 of Table I and three field runs, compared with the article (not part of `all`) | 4 h |
@@ -103,12 +107,14 @@ The figures and tables come from `utils.figures`, one item per file of `results/
 | Fig. 3 | `fig_cycle_curves` | Fig. S3 | `fig_supp_multiscale` |
 | Fig. 4 | `fig_analysis` | Fig. S4 | `fig_supp_arrivals` |
 | Fig. 5 | `fig_field` | Fig. S5 | `fig_supp_arrival_picks` |
-| Table I | `tab_cycle` | Fig. S6 | `fig_supp_noise_curves` |
-| Table II | `tab_lowcut` | Fig. S7 | `fig_lowcut_curves` |
-| Table III | `tab_ablation` | Fig. S8 | `fig_schedule_curves` |
-| Table IV | `tab_field` | Fig. S9 | `fig_supp_siamesefit` |
+| Fig. 6 | `fig_field_rtm` | Fig. S6 | `fig_supp_field_scale90` |
+| Table I | `tab_cycle` | Fig. S7 | `fig_supp_rtm_gathers` |
+| Table II | `tab_lowcut` | Fig. S8 | `fig_supp_noise_curves` |
+| Table III | `tab_ablation` | Fig. S9 | `fig_lowcut_curves` |
+| Table IV | `tab_field` | Fig. S10 | `fig_schedule_curves` |
+| | | Fig. S11 | `fig_supp_siamesefit` |
 | | | Tables S1 to S8 | `tab_supp_seeds`, `tab_supp_masked`, `tab_supp_settings`, `tab_supp_classical`, `tab_supp_smooth_control`, `tab_supp_classical_check`, `tab_supp_multiscale`, `tab_supp_field_steps` |
-| | | Tables S9 to S15 | `tab_supp_field_protocols`, `tab_supp_field_well`, `tab_supp_noise`, `tab_supp_operators`, `tab_supp_maxima`, `tab_supp_siamesefit`, `tab_supp_draws` |
+| | | Tables S9 to S16 | `tab_supp_field_protocols`, `tab_supp_field_well`, `tab_supp_field_rtm`, `tab_supp_noise`, `tab_supp_operators`, `tab_supp_maxima`, `tab_supp_siamesefit`, `tab_supp_draws` |
 
 An item whose runs are missing is skipped with a message, so the synthetic figures can be made without the field
 runs.
@@ -122,8 +128,8 @@ were run on the CPU for the article
 (`python -m utils.analysis time_shift gradients siamese --device cpu --threads 14`, about 5 h), where they are
 deterministic, and the archive holds these outputs. On the GPU they take 10 min and agree with the article to five
 or six significant digits, except the low-frequency content of the adjoint sources of the block maxima (Figs. 4 and
-S7), whose curves move by up to 0.3 percentage points. The same analyses with the filters of the other seeds and on
-the Overthrust model (Table S15) were run on the GPU.
+S11), whose curves move by up to 0.3 percentage points. The same analyses with the filters of the other seeds and on
+the Overthrust model (Table S16) were run on the GPU.
 
 ## Installation
 
