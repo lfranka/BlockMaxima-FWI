@@ -704,26 +704,41 @@ def field_cost(method):
     return s['minutes'], s['peak_memory_gib']
 
 
+FIELD_PROTOCOLS = (('main', '3--5, 3--7 and 3--10~Hz'), ('above4hz', '4--5, 4--6, 4--8 and 4--10~Hz'))
+
+
 def table_field():
-    """Table IV: held-out correlation in 3-10 Hz of the starting and inverted models, protocols 'main' and 'above4hz',
-    with the first-arrival delay of each starting model at 9 km behind the horizontal velocity of the 2008 model."""
+    """Table IV: held-out correlation in 3-10 Hz of the horizontal velocity of the 2008 model and of the models
+    inverted from it, protocols 'main' and 'above4hz', and the time and peak GPU memory of one inversion."""
+    start = field_summary('starts')['3-10Hz']['vh2008']['correlation_mean']
+    lines = ['\\begin{tabular}{lcccc}', '\\hline', 'Bands & Start & L2 & SiameseFit & Proposed \\\\', '\\hline']
+    for protocol, bands in FIELD_PROTOCOLS:
+        lines.append('%s & %s & %s & %s & %s \\\\' % (
+            bands, f2(start), *[field_pm(field_corr(protocol, 'vh2008', m)) for m in ('l2', 'siamesefit', 'proposed')]))
+    lines.append('\\hline')
+    cost_ = [field_cost(m) for m in ('l2', 'siamesefit', 'proposed')]
+    lines.append('\\multicolumn{2}{l}{Time (min)} & %s \\\\' % ' & '.join('%.1f' % c[0] for c in cost_))
+    lines.append('\\multicolumn{2}{l}{Memory (GiB)} & %s \\\\' % ' & '.join('%.2f' % c[1] for c in cost_))
+    lines += ['\\hline', '\\end{tabular}']
+    write_table('tab_field', lines)
+
+
+def table_field_starts():
+    """Supplementary: held-out correlation in 3-10 Hz from each of the six starting models, protocols 'main' and
+    'above4hz', with the first-arrival delay of each starting model at 9 km behind the horizontal velocity of 2008."""
     delay = json.load(open(volve.DELAYS))
     start = field_summary('starts')['3-10Hz']
     lines = ['\\begin{tabular}{lccccc}', '\\hline',
              'Starting model & Delay (ms) & Start & L2 & SiameseFit & Proposed \\\\', '\\hline']
-    for protocol, title in (('main', 'Bands 3--5, 3--7 and 3--10~Hz'),
-                            ('above4hz', 'Bands 4--5, 4--6, 4--8 and 4--10~Hz')):
-        lines.append('\\multicolumn{6}{l}{\\textit{%s}} \\\\' % title)
+    for protocol, bands in FIELD_PROTOCOLS:
+        lines.append('\\multicolumn{6}{l}{\\textit{Bands %s}} \\\\' % bands)
         for s, name in FIELD_STARTS:
             lines.append('%s & %+.0f & %s & %s & %s & %s \\\\' % (
                 name, delay[s]['9000 m'], f2(start[s]['correlation_mean']),
                 *[field_pm(field_corr(protocol, s, m)) for m in ('l2', 'siamesefit', 'proposed')]))
         lines.append('\\hline')
-    cost_ = [field_cost(m) for m in ('l2', 'siamesefit', 'proposed')]
-    lines.append('\\multicolumn{3}{l}{Time (min)} & %s \\\\' % ' & '.join('%.1f' % c[0] for c in cost_))
-    lines.append('\\multicolumn{3}{l}{Memory (GiB)} & %s \\\\' % ' & '.join('%.2f' % c[1] for c in cost_))
-    lines += ['\\hline', '\\end{tabular}']
-    write_table('tab_field', lines)
+    lines.append('\\end{tabular}')
+    write_table('tab_supp_field_starts', lines)
 
 
 def table_field_protocols():
@@ -798,12 +813,14 @@ FIELD_PROFILES = [('start', 'Starting model', '0.35', ':'), ('l2', 'L2', '#00000
                   ('proposed', 'Proposed', STYLE['proposed'][1], '-')]
 
 
-def fig_field(rows=('vh2008', 'lin3500'), out='fig_field'):
-    """Fig. 5: starting and inverted models (protocol 'main', seed 0) from the horizontal and the linear starting
-    models, 3-11 km and the upper 3 km, with the position of well 15/9-19 SR, and in the last column the vertical
-    velocity of each model at the well (model / sqrt(1 + 2 epsilon) of the 2008 model) against the interval velocity of
-    the check-shot; fig_supp_field_scale90 (Fig. S6), the same from the model scaled by 0.90. Needs the
-    model_final.npy of the runs (not in the archive of the results) and the check-shot (data/volve)."""
+def field_models_well(rows, out, arrows=None):
+    """Starting and inverted models (protocol 'main', seed 0) from each starting model of `rows`, 3-11 km and the
+    upper 3 km, with the position of well 15/9-19 SR, and in the last column the vertical velocity of each model at the
+    well (model / sqrt(1 + 2 epsilon) of the 2008 model) against the interval velocity of the check-shot; arrows:
+    method or 'well' -> list of (tip, tail), in km for the models and in (km/s, km) for the well. Fig. 5 (fig_field)
+    from the horizontal velocity of 2008, Fig. S4 (fig_supp_field_starts) from the model scaled by 0.90 and the linear
+    model. Needs the model_final.npy of the runs (not in the archive of the results) and the check-shot (data/volve)."""
+    arrows = arrows or {}
     cols = ('start', 'l2', 'siamesefit', 'proposed')
     x0, x1, zmax = 3000.0, 11000.0, 3000.0
     ix0, ix1, iz1 = int(x0 / volve.DX), int(x1 / volve.DX), int(zmax / volve.DX)
@@ -812,7 +829,7 @@ def fig_field(rows=('vh2008', 'lin3500'), out='fig_field'):
     z = np.arange(volve.NZ) * volve.DX / 1e3
     zl, tl = checkshot_levels()
     v_cs = 2 * np.diff(zl) / np.diff(tl)                         # interval velocity of the check-shot (m/s)
-    row_h, top_in, bottom_in = 0.70, 0.25, 0.60           # inches; three rows of 0.742 were 3.55 in high
+    row_h, top_in, bottom_in = 0.64, 0.22, 0.52           # inches
     height = row_h * (len(rows) + 0.32 * (len(rows) - 1)) + top_in + bottom_in
     fig = plt.figure(figsize=(WIDTH, height))
     gs = fig.add_gridspec(len(rows), 7, width_ratios=[1, 1, 1, 1, 0.06, 0.42, 0.62], hspace=0.32, wspace=0.06,
@@ -827,6 +844,8 @@ def fig_field(rows=('vh2008', 'lin3500'), out='fig_field'):
                 np.load(os.path.join(field.run_dir(m, s), 'model_final.npy'))
             im = a.imshow(mods[m][:iz1, ix0:ix1], cmap='turbo', vmin=1450, vmax=4500, extent=ext, aspect='auto')
             a.axvline(volve.WELL_X / 1e3, color='w', lw=0.8, ls='--')
+            for tip, tail in arrows.get(m, ()):
+                arrow(a, tip, tail, color='w')
             a.set_title('(%s)%s' % (LETTERS[i * nc + j], ' ' + FIELD_NAMES[m] if i == 0 else ''), loc='left',
                         fontsize=8, pad=2)
             a.tick_params(labelsize=7)
@@ -842,6 +861,8 @@ def fig_field(rows=('vh2008', 'lin3500'), out='fig_field'):
         w.plot(np.repeat(v_cs, 2) / 1e3, np.repeat(zl, 2)[1:-1] / 1e3, color='k', lw=1.8, alpha=0.35)
         for m, name, color, ls in FIELD_PROFILES:
             w.plot(mods[m][:, col] / np.sqrt(1 + 2 * eps[:, col]) / 1e3, z, color=color, ls=ls, lw=1.0)
+        for tip, tail in arrows.get('well', ()):
+            arrow(w, tip, tail)
         w.set_ylim(zmax / 1e3, 0)
         w.set_xlim(1.4, 4.6)
         w.set_title('(%s)%s' % (LETTERS[i * nc + len(cols)], ' Well 15/9-19 SR' if i == 0 else ''), loc='left',
@@ -861,8 +882,210 @@ def fig_field(rows=('vh2008', 'lin3500'), out='fig_field'):
     save(fig, out)
 
 
-def fig_supp_field_scale90():
-    fig_field(('scale90',), 'fig_supp_field_scale90')
+def fig_supp_field_starts():
+    field_models_well(('scale90', 'lin3500'), 'fig_supp_field_starts')
+
+
+def field_model(method, start, seed=0):
+    """Starting model (method 'start') or the model_final.npy of the run of protocol 'main'."""
+    if method == 'start':
+        return volve.starting_model(start)
+    return np.load(os.path.join(field.run_dir(method, start, seed=seed), 'model_final.npy'))
+
+
+def arrow(a, tip, tail, color='red'):
+    a.annotate('', xy=tip, xytext=tail, arrowprops=dict(arrowstyle='-|>', color=color, lw=1.0, mutation_scale=7,
+                                                        shrinkA=0, shrinkB=0))
+
+
+# arrows of Fig. 5, (tip, tail) in km for each panel
+FIELD_ARROWS = {'l2': [((9.4, 1.42), (10.4, 0.62))], 'siamesefit': [((7.9, 1.62), (7.0, 0.95))],
+                'proposed': [((7.9, 1.62), (7.0, 0.95))]}
+
+
+def fig_field(start='vh2008', out='fig_field', arrows=None):
+    """Fig. 5: the starting model (horizontal velocity of the 2008 model) and the models inverted from it by L2,
+    SiameseFit and the proposed misfit (protocol 'main', seed 0), 3-11 km and the upper 3 km, with the position of
+    well 15/9-19 SR and arrows at the features discussed in the text (FIELD_ARROWS). Needs the model_final.npy of the
+    runs (not in the archive of the results)."""
+    cols = ('start', 'l2', 'siamesefit', 'proposed')
+    arrows = FIELD_ARROWS if arrows is None else arrows
+    x0, x1, zmax = 3000.0, 11000.0, 3000.0
+    ix0, ix1, iz1 = int(x0 / volve.DX), int(x1 / volve.DX), int(zmax / volve.DX)
+    top_in, row_in, bottom_in = 0.2, 0.72, 0.34
+    height = top_in + row_in + bottom_in
+    fig = plt.figure(figsize=(WIDTH, height))
+    gs = fig.add_gridspec(1, 5, width_ratios=[1, 1, 1, 1, 0.05], wspace=0.07, left=0.055, right=0.925,
+                          top=1 - top_in / height, bottom=bottom_in / height)
+    ext = [x0 / 1e3, x1 / 1e3, zmax / 1e3, 0]
+    for j, m in enumerate(cols):
+        a = fig.add_subplot(gs[0, j])
+        im = a.imshow(field_model(m, start)[:iz1, ix0:ix1], cmap='turbo', vmin=1450, vmax=4500, extent=ext,
+                      aspect='auto')
+        a.axvline(volve.WELL_X / 1e3, color='w', lw=0.8, ls='--')
+        for tip, tail in arrows.get(m, ()):
+            arrow(a, tip, tail, color='w')
+        a.set_title('(%s) %s' % (LETTERS[j], FIELD_NAMES[m]), loc='left', fontsize=8, pad=2)
+        a.tick_params(labelsize=7)
+        a.set_xlabel('Distance (km)', fontsize=7)
+        if j == 0:
+            a.set_ylabel('Depth (km)', fontsize=7)
+        else:
+            a.set_yticklabels([])
+    cax = fig.add_subplot(gs[0, 4])
+    cb = fig.colorbar(im, cax=cax)
+    cb.set_label('Velocity (m/s)', fontsize=7)
+    cb.ax.tick_params(labelsize=7)
+    save(fig, out)
+
+
+# arrows of the well figure, (tip, tail) in (depth km, velocity km/s)
+WELL_ARROWS = (((0.5, 2.4), (0.72, 3.1)), ((2.2, 2.0), (1.93, 1.52)))
+
+
+def fig_field_well(start='vh2008', out='fig_field_well', arrows=None):
+    """Fig. 7: vertical velocity at well 15/9-19 SR (the model divided by sqrt(1 + 2 epsilon) of the 2008 model) of the
+    starting model and of the models inverted from it (protocol 'main', seed 0), against the interval velocity of the
+    check-shot between the levels of utils.field.twt_error. Needs the model_final.npy of the runs and the check-shot
+    (data/volve)."""
+    eps = np.load(os.path.join(volve.MODELS_DIR, 'eps2008.npy')).astype(np.float64)
+    col = int(round(volve.WELL_X / volve.DX))
+    z = np.arange(volve.NZ) * volve.DX / 1e3
+    zl, tl = checkshot_levels()
+    v_cs = 2 * np.diff(zl) / np.diff(tl)
+    fig, a = plt.subplots(figsize=(COLUMN, 1.6))
+    a.plot(np.repeat(zl, 2)[1:-1] / 1e3, np.repeat(v_cs, 2) / 1e3, color='k', lw=2.2, alpha=0.35, label='Check-shot')
+    for m, name, color, ls in FIELD_PROFILES:
+        v = field_model(m, start)[:, col] / np.sqrt(1 + 2 * eps[:, col])
+        a.plot(z, v / 1e3, color=color, ls=ls, lw=1.0, label=name)
+    for tip, tail in (WELL_ARROWS if arrows is None else arrows):
+        arrow(a, tip, tail)
+    a.set_xlim(0, 3)
+    a.set_ylim(1.4, 4.8)
+    a.set_xlabel('Depth (km)', fontsize=8)
+    a.set_ylabel('Vertical velocity (km/s)', fontsize=8)
+    a.tick_params(labelsize=7)
+    a.legend(fontsize=6.5, ncol=2, loc='upper left', frameon=False)
+    fig.tight_layout(pad=0.3)
+    save(fig, out)
+
+
+GATHER_OFFSET = 1500.0       # m, smallest offset shown
+GATHER_VRED = 1500.0         # m/s, reduction velocity of the display (the speed of the direct wave in the water)
+GATHER_TIME = (-1.1, -0.1)   # s, reduced time t - offset / GATHER_VRED
+GATHER_CLIP = 0.4            # of the largest amplitude of each trace
+# ellipses of the gather figure: method -> list of (centre, in traces from the left edge divided by the traces of one
+# segment, reduced time s, width in traces divided by the same, height s)
+GATHER_ELLIPSES = {m: [(2.0, -0.72, 0.4, 0.42)] for m in ('start', 'l2', 'siamesefit', 'proposed')}
+
+
+def heldout_early_arrivals(start='vh2008', methods=('start', 'l2', 'siamesefit', 'proposed'), shot=None,
+                           band=(3.0, 10.0)):
+    """Early arrivals (utils.volve.EarlyArrivals in band) of the held-out shots, observed and simulated in each model
+    (seed 0) with the broadband wavelet estimated in it, as in utils.field.shot_fit. Returns the correlation of every
+    shot for each method, the index of `shot` and its observed and simulated early arrivals. With shot None, the shot
+    whose correlations are closest (root-mean-square difference over the methods) to their means over the shots."""
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    prep = np.load(volve.PREPARED['heldout'])
+    dt = float(prep['dt'])
+    x_s, x_r = volve.geometry(prep, device)
+    P = volve.EarlyArrivals(prep, band, field.GAP, device)
+    d_all = torch.tensor(prep['d_obs'], device=device)
+    corr, traces = {}, {}
+    for m in methods:
+        mt = torch.tensor(field_model(m, start).astype(np.float64).astype(np.float32), device=device)
+        src = torch.tensor(field.broadband_wavelet(mt, prep, x_s, x_r, device), device=device).view(-1, 1, 1)
+        cs = []
+        with torch.no_grad():
+            for i in range(len(prep['sx'])):
+                ds = P(field.propagator(mt, volve.DX)(src, x_s[i:i + 1], x_r[i:i + 1], dt), i)[:, 0]
+                do = P(d_all[:, i:i + 1], i)[:, 0]
+                ds, do = ds.double().cpu().numpy(), do.double().cpu().numpy()
+                cs.append((ds * do).sum() / (np.linalg.norm(ds) * np.linalg.norm(do) + 1e-30))
+                traces[m, i] = ds
+                traces['obs', i] = do
+        corr[m] = np.array(cs)
+    if shot is None:
+        c = np.stack([corr[m] for m in methods], 1)
+        shot = int(np.argmin(((c - c.mean(0)) ** 2).mean(1)))
+    return corr, {m: traces[m, shot] for m in methods}, traces['obs', shot], shot, prep
+
+
+def fig_field_gathers(start='vh2008', shot=None, out='fig_field_gathers', ellipses=None):
+    """Fig. 6: (a)-(d) held-out shot `shot` (by default the one whose correlations are closest to the means of
+    Table IV), early arrivals in 3-10 Hz simulated in the starting model and in the models inverted from it (seed 0),
+    each shown as simulated (mirrored) | observed | simulated (mirrored), so that the events must join at the smallest
+    and at the largest offset, in reduced time t - offset / GATHER_VRED, offsets from GATHER_OFFSET on, each trace
+    scaled by its largest amplitude; (e) the correlation of every held-out shot (whose mean is Table IV) against the
+    position of its source. Needs the prepared field data and the model_final.npy of the runs; runs on the GPU if
+    there is one."""
+    methods = ('start', 'l2', 'siamesefit', 'proposed')
+    ellipses = GATHER_ELLIPSES if ellipses is None else ellipses
+    corr, sims, obs, shot, prep = heldout_early_arrivals(start, methods, shot)
+    dt = float(prep['dt'])
+    off = np.abs(prep['gx'][shot] - prep['sx'][shot])
+    o = np.argsort(off)
+    o = o[off[o] >= GATHER_OFFSET]
+    n = len(o)
+    valid = prep['valid'][shot][o]
+    tr = np.arange(GATHER_TIME[0], GATHER_TIME[1] + dt / 2, dt)
+
+    def reduced(x):
+        x = x[:, o] * valid[None]
+        t = np.arange(x.shape[0]) * dt
+        r = np.stack([np.interp(tr + off[o][j] / GATHER_VRED, t, x[:, j], left=0.0, right=0.0) for j in range(n)], 1)
+        return r / (np.abs(r).max(0, keepdims=True) + 1e-30)
+
+    top_in, row_in, bottom_in = 0.19, 0.86, 0.36
+    height = top_in + row_in + bottom_in
+    fig = plt.figure(figsize=(WIDTH, height))
+    outer = fig.add_gridspec(1, 2, width_ratios=[4, 1.3], wspace=0.14, left=0.055, right=0.99,
+                             top=1 - top_in / height, bottom=bottom_in / height)
+    gs = outer[0].subgridspec(1, 4, wspace=0.06)
+    o_ = reduced(obs)
+    km = lambda v: ('%.1f' % (v / 1e3))
+    for k, m in enumerate(methods):
+        a = fig.add_subplot(gs[0, k])
+        s_ = reduced(sims[m])
+        g = np.concatenate([s_[:, ::-1], o_, s_[:, ::-1]], 1)
+        a.imshow(g, cmap='gray', vmin=-GATHER_CLIP, vmax=GATHER_CLIP, aspect='auto', interpolation='bilinear',
+                 extent=[0, 3 * n, tr[-1] + dt / 2, tr[0] - dt / 2], rasterized=True)
+        for e in (n, 2 * n):
+            a.axvline(e, color='tab:red', lw=0.5, ls='--')
+        for (xc, tc, w, h) in ellipses.get(m, ()):
+            a.add_patch(matplotlib.patches.Ellipse((xc * n, tc), w * n, h, fill=False, ec='#00BFFF', lw=1.0))
+        a.set_ylim(GATHER_TIME[1], GATHER_TIME[0])
+        a.set_xlim(0, 3 * n)
+        for xc, lab in ((n / 2, 'Sim.'), (1.5 * n, 'Obs.'), (2.5 * n, 'Sim.')):
+            a.text(xc, GATHER_TIME[0] + 0.03, lab, ha='center', va='top', fontsize=6,
+                   bbox=dict(fc='w', ec='none', alpha=0.8, pad=0.8))
+        a.set_xticks([n, 2 * n])                       # the junctions: smallest and largest offset
+        a.set_xticklabels([km(off[o][0]), km(off[o][-1])])
+        a.tick_params(labelsize=6.5)
+        a.set_title('(%s) %s' % (LETTERS[k], FIELD_NAMES[m]), loc='left', fontsize=8, pad=2)
+        a.set_xlabel('Offset (km)', fontsize=7)
+        if k == 0:
+            a.set_ylabel('$t - |x|/%.1f$ (s)' % (GATHER_VRED / 1e3), fontsize=7)
+        else:
+            a.set_yticklabels([])
+    a = fig.add_subplot(outer[1])
+    sx = prep['sx'] / 1e3
+    for m, name, color, ls in FIELD_PROFILES:
+        a.plot(sx, corr[m], color=color, ls=ls, lw=1.0, label=name.replace('Starting model', 'Start'))
+    a.axvline(sx[shot], color='0.5', lw=0.6, ls=':')
+    a.set_xlim(sx.min(), sx.max())
+    a.set_ylim(-0.05, 1.0)
+    a.set_xlabel('Source position (km)', fontsize=7)
+    a.set_ylabel('Correlation', fontsize=7, labelpad=1)
+    a.tick_params(labelsize=6.5)
+    a.set_title('(e) Held-out shots', loc='left', fontsize=8, pad=2)
+    a.legend(fontsize=5.5, ncol=2, loc='lower center', frameon=False, handlelength=1.5, columnspacing=0.7,
+             borderaxespad=0.2)
+    print('held-out shot %d (source at %.2f km, offsets %.2f-%.2f km shown): %s; means %s'
+          % (shot + 1, sx[shot], off[o][0] / 1e3, off[o][-1] / 1e3,
+             ', '.join('%s %.3f' % (m, corr[m][shot]) for m in methods),
+             ', '.join('%s %.3f' % (m, corr[m].mean()) for m in methods)))
+    save(fig, out)
 
 
 RTM_MODELS = ('start', 'l2', 'siamesefit', 'proposed')
@@ -874,46 +1097,95 @@ def rtm_name(start, method, seed=0):
     return start if method == 'start' else '%s_%s%s' % (method, start, '_s%d' % seed if seed else '')
 
 
-def fig_field_rtm():
-    """Fig. 6: reverse-time migration (utils.volve_rtm, results/volve/rtm/stack) in the starting models and in the
-    models inverted from them (seed 0), Laplacian of the stack with a gain proportional to depth, each image clipped
-    at the 98th percentile of its absolute value, with the position of well 15/9-19 SR. The images are derived from
-    the Volve data and are not in the archive of the results."""
-    x0, x1, z0, z1 = 3.0, 11.0, 0.3, 3.5        # km
-    nc = len(RTM_MODELS)
-    row_h, top_in, bottom_in = 0.65, 0.25, 0.42
-    height = row_h * (len(RTM_STARTS) + 0.22 * (len(RTM_STARTS) - 1)) + top_in + bottom_in
-    fig = plt.figure(figsize=(WIDTH, height))
-    gs = fig.add_gridspec(len(RTM_STARTS), nc, hspace=0.22, wspace=0.06, left=0.07, right=0.99,
+RTM_BOX = (3.0, 11.0, 0.3, 3.5)      # km, x0, x1, z0, z1 of the images of Fig. 8
+# arrows of Fig. 8: panel key -> list of (tip, tail) in km
+RTM_ARROWS = {}
+
+
+def rtm_image(name):
+    """Laplacian of the stack of results/volve/rtm/stack/<name> divided by the product of the source and receiver
+    illuminations of results/volve/rtm/illum/<name> (utils.volve_rtm_illum.compensate), with its x and z (km)."""
+    from utils.volve_rtm_illum import compensate
+    img = np.load(field_dir('rtm', 'stack', name, 'stack_lap.npy')).astype(np.float64)
+    ill = field_dir('rtm', 'illum', name)
+    hess = np.load(os.path.join(ill, 'illum.npy')).astype(np.float64) * np.load(
+        os.path.join(ill, 'illum_rec.npy')).astype(np.float64)
+    nz, nx = img.shape
+    return (compensate(img, hess, volve_rtm.DX_IMAGE), np.arange(nx) * volve_rtm.DX_IMAGE / 1e3,
+            np.arange(nz) * volve_rtm.DX_IMAGE / 1e3)
+
+
+def psdm_image():
+    """Equinor PZ depth migration along the line (utils.volve_psdm, data/volve/stacks/psdm_line.npz)."""
+    from utils.volve_psdm import OUT
+    d = np.load(OUT)
+    return d['section'].astype(np.float64), d['x'] / 1e3, d['z'] / 1e3
+
+
+def rtm_panel(a, img, x, z, k, name, arrows=()):
+    x0, x1, z0, z1 = RTM_BOX
+    img = np.nan_to_num(img.copy())
+    img[z < z0] = 0.0
+    sel = (z > z0)[:, None] & ((x > x0) & (x < x1))[None, :]
+    c = np.percentile(np.abs(img[sel]), 98)
+    a.imshow(img, cmap='gray', vmin=-c, vmax=c, extent=[x[0], x[-1], z[-1], z[0]], aspect='auto',
+             interpolation='bilinear', rasterized=True)
+    a.axvline(volve.WELL_X / 1e3, color='tab:red', lw=0.7, ls='--')
+    for tip, tail in arrows:
+        arrow(a, tip, tail, color='#00BFFF')
+    a.set_xlim(x0, x1)
+    a.set_ylim(z1, z0)
+    a.set_title('(%s) %s' % (LETTERS[k], name), loc='left', fontsize=8, pad=2)
+    a.tick_params(labelsize=7)
+
+
+def fig_field_rtm(out='fig_field_rtm', arrows=None):
+    """Fig. 8: (a) the PZ depth migration of Equinor along the line (utils.volve_psdm); (b)-(f) reverse-time
+    migrations (utils.volve_rtm, results/volve/rtm/stack) in the vertical and horizontal velocities of the 2008 model
+    and in the models inverted from the horizontal one (seed 0): Laplacian of the stack compensated by the source and
+    receiver illuminations (rtm_image), each image clipped at the 98th percentile of its absolute value, with the
+    position of well 15/9-19 SR. The images are derived from the Volve data and are not in the archive of the
+    results."""
+    arrows = RTM_ARROWS if arrows is None else arrows
+    panels = [('psdm', 'Equinor migration')] + [(rtm_name('vp2008', 'start'), 'Vertical, 2008')] + \
+        [(rtm_name('vh2008', m), FIELD_NAMES[m] if m != 'start' else 'Horizontal, 2008') for m in RTM_MODELS]
+    top_in, row_in, gap_in, bottom_in = 0.16, 0.56, 0.18, 0.34
+    height = top_in + 3 * row_in + 2 * gap_in + bottom_in
+    fig = plt.figure(figsize=(COLUMN, height))
+    gs = fig.add_gridspec(3, 2, hspace=gap_in / row_in, wspace=0.05, left=0.115, right=0.99,
                           top=1 - top_in / height, bottom=bottom_in / height)
-    for i, s in enumerate(RTM_STARTS):
-        for j, m in enumerate(RTM_MODELS):
-            img = np.load(field_dir('rtm', 'stack', rtm_name(s, m), 'stack_lap.npy')).astype(np.float64)
-            nz, nx = img.shape
-            z = np.arange(nz) * volve_rtm.DX_IMAGE / 1e3
-            x = np.arange(nx) * volve_rtm.DX_IMAGE / 1e3
-            img = img * z[:, None]
-            img[z < z0] = 0.0
-            sel = (z > z0)[:, None] & ((x > x0) & (x < x1))[None, :]
-            c = np.percentile(np.abs(img[sel]), 98)
-            a = fig.add_subplot(gs[i, j])
-            a.imshow(img, cmap='gray', vmin=-c, vmax=c, extent=[x[0], x[-1], z[-1], z[0]], aspect='auto',
-                     interpolation='bilinear')
-            a.axvline(volve.WELL_X / 1e3, color='tab:red', lw=0.7, ls='--')
-            a.set_xlim(x0, x1)
-            a.set_ylim(z1, z0)
-            a.set_title('(%s)%s' % (LETTERS[i * nc + j], ' ' + FIELD_NAMES[m] if i == 0 else ''), loc='left',
-                        fontsize=8, pad=2)
-            a.tick_params(labelsize=7)
-            if j == 0:
-                a.set_ylabel('%s\nDepth (km)' % dict(FIELD_STARTS)[s], fontsize=7)
-            else:
-                a.set_yticklabels([])
-            if i == len(RTM_STARTS) - 1:
-                a.set_xlabel('Distance (km)', fontsize=7)
-            else:
-                a.set_xticklabels([])
-    save(fig, 'fig_field_rtm')
+    for k, (key, name) in enumerate(panels):
+        img, x, z = psdm_image() if key == 'psdm' else rtm_image(key)
+        a = fig.add_subplot(gs[k // 2, k % 2])
+        rtm_panel(a, img, x, z, k, name, arrows.get(key, ()))
+        if k % 2 == 0:
+            a.set_ylabel('Depth (km)', fontsize=7)
+        else:
+            a.set_yticklabels([])
+        if k >= 4:
+            a.set_xlabel('Distance (km)', fontsize=7)
+        else:
+            a.set_xticklabels([])
+    save(fig, out)
+
+
+def fig_supp_field_rtm_linear(start='lin3500', out='fig_supp_field_rtm_linear'):
+    """The reverse-time migrations of Fig. 8 in the linear starting model and in the models inverted from it."""
+    row_in, top_in, bottom_in = 0.72, 0.2, 0.38
+    height = row_in + top_in + bottom_in
+    fig = plt.figure(figsize=(WIDTH, height))
+    gs = fig.add_gridspec(1, len(RTM_MODELS), wspace=0.05, left=0.055, right=0.995, top=1 - top_in / height,
+                          bottom=bottom_in / height)
+    for j, m in enumerate(RTM_MODELS):
+        img, x, z = rtm_image(rtm_name(start, m))
+        a = fig.add_subplot(gs[0, j])
+        rtm_panel(a, img, x, z, j, FIELD_NAMES[m])
+        if j == 0:
+            a.set_ylabel('Depth (km)', fontsize=7)
+        else:
+            a.set_yticklabels([])
+        a.set_xlabel('Distance (km)', fontsize=7)
+    save(fig, out)
 
 
 RTM_GATHER_X = (6.0, 7.0, 8.0, 9.0)       # km
@@ -969,7 +1241,7 @@ def fig_supp_rtm_gathers():
 
 
 def table_field_rtm():
-    """Table S11: residual moveout (m) of the common-image gathers between 2.0 and 3.5 km
+    """Table S12: residual moveout (m) of the common-image gathers between 2.0 and 3.5 km
     (utils.volve_rtm_eval, results/volve/rtm/moveout.json), mean and sample standard deviation over the three seeds of
     SiameseFit and the proposed misfit."""
     mo = json.load(open(field_dir('rtm', 'moveout.json')))['models']
@@ -986,6 +1258,27 @@ def table_field_rtm():
     lines.append('Vertical, 2008 & %.1f & & & \\\\' % mo['vp2008']['moveout_m'])
     lines += ['\\hline', '\\end{tabular}']
     write_table('tab_supp_field_rtm', lines)
+
+
+def table_field_psdm():
+    """Table S13: similarity of the reverse-time migrations of seed 0 to the depth migration of Equinor
+    (utils.volve_psdm similarity, results/volve/rtm/psdm_similarity.json), the mean over windows of the largest
+    normalized correlation, for three ranges of depth."""
+    sim = json.load(open(field_dir('rtm', 'psdm_similarity.json')))
+    ranges, models = sim['ranges'], sim['models']
+
+    def row(first, method, key):
+        return '%s & %s & ' % (first, FIELD_NAMES[method]) + ' & '.join(
+            '%.3f' % models[key][r]['similarity'] for r in ranges) + ' \\\\'
+
+    lines = ['\\begin{tabular}{llccc}', '\\hline',
+             'Starting model & Image & ' + ' & '.join(r.replace('-', '--').replace(' km', '~km') for r in ranges)
+             + ' \\\\', '\\hline', row('Vertical, 2008', 'start', 'vp2008')]
+    for s in RTM_STARTS:
+        for k, m in enumerate(RTM_MODELS):
+            lines.append(row(dict(FIELD_STARTS)[s] if k == 0 else '', m, rtm_name(s, m)))
+    lines += ['\\hline', '\\end{tabular}']
+    write_table('tab_supp_field_psdm', lines)
 
 
 def fig_supp_arrivals():
@@ -1652,7 +1945,9 @@ def fig_method():
 
 # drawn with the default style
 METHOD_FIGURES = {'fig_fwi_loop': fig_fwi_loop, 'fig_method': fig_method, 'fig_field': fig_field,
-                  'fig_field_rtm': fig_field_rtm, 'fig_supp_field_scale90': fig_supp_field_scale90,
+                  'fig_field_well': fig_field_well, 'fig_field_gathers': fig_field_gathers,
+                  'fig_field_rtm': fig_field_rtm, 'fig_supp_field_starts': fig_supp_field_starts,
+                  'fig_supp_field_rtm_linear': fig_supp_field_rtm_linear,
                   'fig_supp_rtm_gathers': fig_supp_rtm_gathers}
 FIGURES = {
     # article
@@ -1671,7 +1966,7 @@ FIGURES = {
     'tab_supp_classical_check': table_supp_classical_check, 'tab_supp_field_protocols': table_field_protocols,
     'tab_supp_field_steps': table_field_steps, 'tab_supp_field_well': table_field_well,
     'fig_supp_arrivals': fig_supp_arrivals, 'fig_supp_arrival_picks': fig_supp_arrival_picks,
-    'tab_supp_field_rtm': table_field_rtm,
+    'tab_supp_field_rtm': table_field_rtm, 'tab_supp_field_psdm': table_field_psdm, 'tab_supp_field_starts': table_field_starts,
 }
 
 

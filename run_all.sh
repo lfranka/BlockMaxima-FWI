@@ -153,9 +153,16 @@ if want field; then
   fld --protocol main --method siamesefit --start vh2008 --out "$T/siamesefit_lr2"
   fld --protocol main --method proposed --start vh2008 --out "$T/proposed_lr2"
   # reverse-time migration in the starting models and in the models of protocol main from the horizontal and the linear
-  # models: the stack of all offsets (seed 0, fig_field_rtm), then ten offset classes of 500 m up to 5 km (three seeds,
-  # fig_supp_rtm_gathers and tab_supp_field_rtm); the images are derived from the Volve data and are not archived
+  # models, of the up-going pressure of the PZ sum (utils.volve_pz) of the 482 shots of the line, deconvolved (gap
+  # 0.08 s, length 0.32 s): the stack of all offsets (seed 0, fig_field_rtm), then ten offset classes of 500 m up to
+  # 5 km (three seeds, fig_supp_rtm_gathers and tab_supp_field_rtm), and the source and receiver illuminations of the
+  # models (utils.volve_rtm_illum) that compensate the images; the depth migration of Equinor along the line
+  # (utils.volve_psdm) is panel (a) of fig_field_rtm. The images are derived from the Volve data and are not archived
+  run $PY -W ignore -m utils.volve_pz all
+  run $PY -W ignore -m utils.volve_psdm
   R="${BMFWI_RESULTS:-results}/volve/rtm"
+  ALL=inverted,validation,heldout,offset1,offset3,offset5,offset6,offset7
+  OPT="--sets $ALL --data-dir data/volve/pz/prepared --decon 0.08,0.32"
   seed0="vp2008=start:vp2008"
   seeds=""
   for start in vh2008 lin3500; do
@@ -165,13 +172,18 @@ if want field; then
       for seed in 1 2; do seeds="$seeds ${method}_${start}_s$seed=run:$method:$start:$seed"; done
     done
   done
-  run $PY -W ignore -m utils.volve_rtm --skip-existing --out "$R/stack" --models $seed0
-  run $PY -W ignore -m utils.volve_rtm --skip-existing --out "$R/gathers" --models $seed0 $seeds \
+  run $PY -W ignore -m utils.volve_rtm --skip-existing $OPT --out "$R/stack" --models $seed0
+  run $PY -W ignore -m utils.volve_rtm --skip-existing $OPT --out "$R/gathers" --models $seed0 $seeds \
     --classes 0-500,500-1000,1000-1500,1500-2000,2000-2500,2500-3000,3000-3500,3500-4000,4000-4500,4500-5000
+  for side in source receiver; do
+    run $PY -W ignore -m utils.volve_rtm_illum --skip-existing --sets $ALL --side $side --rtm "$R/gathers" --out "$R/illum"
+  done
 fi
 
 # fit to the validation shots (step grids) and to the held-out shots, two-way time errors at the well,
-# first-arrival traveltime residuals of the held-out shots (fig_supp_arrivals, fig_supp_arrival_picks)
+# first-arrival traveltime residuals of the held-out shots (fig_supp_arrivals, fig_supp_arrival_picks), residual moveout
+# of the migrated gathers (tab_supp_field_rtm) and similarity of the migrated images to the Equinor migration
+# (tab_supp_field_psdm)
 if want evaluation; then
   run $PY -W ignore -m utils.field validation
   for target in starts main above4hz epochs10 offsets; do run $PY -W ignore -m utils.field heldout $target; done
@@ -179,12 +191,13 @@ if want evaluation; then
   for target in starts main; do run $PY -W ignore -m utils.field arrivals $target; done
   R="${BMFWI_RESULTS:-results}/volve/rtm"
   run $PY -W ignore -m utils.volve_rtm_eval --root "$R/gathers" --out "$R/moveout.json"
+  run $PY -W ignore -m utils.volve_psdm similarity --rtm "$R/stack" --illum "$R/illum" --out "$R/psdm_similarity.json"
 fi
 
 # ----------------------------------------------------------------------------- analyses, figures and tables
 if want analysis; then
   run $PY -W ignore -m utils.analysis all
-  run $PY -W ignore -m utils.analysis time_shift gradients siamese --model marm --seeds 1 2    # Table S16
+  run $PY -W ignore -m utils.analysis time_shift gradients siamese --model marm --seeds 1 2    # Table S18
   run $PY -W ignore -m utils.analysis time_shift gradients siamese --model over --seeds 0 1 2
 fi
 if want figures; then

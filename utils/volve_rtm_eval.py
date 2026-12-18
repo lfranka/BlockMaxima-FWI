@@ -1,4 +1,4 @@
-"""Residual moveout of the common-image gathers of utils.volve_rtm (Table S11 of the supplementary material): how far
+"""Residual moveout of the common-image gathers of utils.volve_rtm (Table S12 of the supplementary material): how far
 the images of the offset classes lie from each other in depth. With the right velocity, a reflector is imaged at the
 same depth from every offset and the gather is flat.
 

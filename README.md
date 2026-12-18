@@ -21,7 +21,9 @@ data from six starting models.
 | `utils/fwi.py` | synthetic inversions |
 | `utils/volve.py` | check, extraction and preparation of the Volve line, starting models, first-arrival delays |
 | `utils/field.py` | field inversions and their evaluation: fit to the validation and held-out shots, two-way time error at the well, first-arrival traveltime residuals |
-| `utils/volve_rtm.py`, `utils/volve_rtm_eval.py` | reverse-time migration of the Volve line in the starting and inverted models, and residual moveout of its common-image gathers |
+| `utils/volve_pz.py`, `utils/volve_decon.py` | up-going pressure of the Volve line by the PZ sum, and its predictive deconvolution, for the migrations |
+| `utils/volve_rtm.py`, `utils/volve_rtm_illum.py`, `utils/volve_rtm_eval.py` | reverse-time migration of the Volve line in the starting and inverted models, its source and receiver illuminations, and the residual moveout of its common-image gathers |
+| `utils/volve_psdm.py` | depth migration of Equinor along the line |
 | `utils/analysis.py` | analyses of the block size, the data domain, the Method figures and the check of W2 and AWI |
 | `utils/figures.py` | every figure and table of the article and its supplementary material |
 | `utils/quick.py`, `utils/quick_reference.json` | comparison of the quick check of `run_all.sh` with the runs of the article |
@@ -72,12 +74,13 @@ There are three ways, from the cheapest to the most complete. Times are for one 
 The outputs of the runs of the article are archived on Zenodo, at
 [doi:10.5281/zenodo.25253681](https://doi.org/10.5281/zenodo.25253681) (`BlockMaxima-FWI_results.tar.gz`, version 2.1).
 Extract the archive at the root of the repository and run `python -m utils.figures`:
-in about 1 min the tables come out byte for byte as in the article and the figures match it, except Figs. 5, 6, S5,
-S6 and S7 and Table S11. For the Volve line the archive holds only the configurations, metrics and evaluation summaries
-of the runs, no data, no velocity models, no picks and no migrated images, so Figs. 5 and S6 need the field runs of
-protocol main (`./run_all.sh field`, with the Volve files), Fig. S5 also the picks of
-`python -m utils.field arrivals starts` and `arrivals main`, and Figs. 6 and S7 and Table S11 the reverse-time
-migrations at the end of `./run_all.sh field` and their residual moveout (`./run_all.sh evaluation`).
+in about 1 min the tables come out byte for byte as in the article and the figures match it, except Figs. 5 to 8
+and S4 to S8 and Tables S12 and S13. For the Volve line the archive holds only the configurations, metrics and
+evaluation summaries of the runs, no data, no velocity models, no picks and no migrated images, so Figs. 5, 7 and S4
+need the field runs (`./run_all.sh field`, with the Volve files), Fig. 6 also the prepared records of the held-out
+shots, Figs. S5 and S6 the picks of `python -m utils.field arrivals starts` and `arrivals main`, and Figs. 8, S7 and
+S8 and Tables S12 and S13 the reverse-time migrations at the end of `./run_all.sh field`, the depth migration of
+Equinor and their evaluation (`./run_all.sh evaluation`).
 
 `./run_all.sh quick` checks the code in about 4 h. It runs seed 0 of every misfit of Table I on both models and the
 three field inversions of protocol main from the horizontal velocity of the 2008 Volve model, writes them to
@@ -90,7 +93,7 @@ skipped, so the script can be stopped and started again. `DRY=1 ./run_all.sh` pr
 |---|---|---|
 | `synthetic` | 294 runs: cycle skipping, step grids, ablations, low-frequency removal, noise, the control from the smooth model, and MPBAEP repeated alone for its time in Table I | 82 h |
 | `field` | preparation of the Volve line, 158 runs: step grids from the linear model, and six starting models with protocols main, above4hz, epochs10 and offsets; then L2, SiameseFit and the proposed misfit of protocol main from the horizontal model once more for their time in Table IV, and the reverse-time migrations of Figs. 6 and S7 | 19.5 h |
-| `evaluation` | fit to the validation and held-out shots, two-way time errors at the well, first-arrival traveltime residuals, residual moveout of the migrated gathers | 30 min |
+| `evaluation` | fit to the validation and held-out shots, two-way time errors at the well, first-arrival traveltime residuals, residual moveout of the migrated gathers and similarity of the migrated images to the Equinor migration | 30 min |
 | `analysis` | analyses of `utils.analysis`, on the GPU | 30 min |
 | `figures` | figures and tables in `results/paper` | 1 min |
 | `quick` | seed 0 of Table I and three field runs, compared with the article (not part of `all`) | 4 h |
@@ -105,16 +108,17 @@ The figures and tables come from `utils.figures`, one item per file of `results/
 | Fig. 1 | `fig_method` | Fig. S1 | `fig_fwi_loop` |
 | Fig. 2 | `fig_cycle_models` | Fig. S2 | `fig_supp_datadomain` |
 | Fig. 3 | `fig_cycle_curves` | Fig. S3 | `fig_supp_multiscale` |
-| Fig. 4 | `fig_analysis` | Fig. S4 | `fig_supp_arrivals` |
-| Fig. 5 | `fig_field` | Fig. S5 | `fig_supp_arrival_picks` |
-| Fig. 6 | `fig_field_rtm` | Fig. S6 | `fig_supp_field_scale90` |
-| Table I | `tab_cycle` | Fig. S7 | `fig_supp_rtm_gathers` |
-| Table II | `tab_lowcut` | Fig. S8 | `fig_supp_noise_curves` |
-| Table III | `tab_ablation` | Fig. S9 | `fig_lowcut_curves` |
-| Table IV | `tab_field` | Fig. S10 | `fig_schedule_curves` |
-| | | Fig. S11 | `fig_supp_siamesefit` |
-| | | Tables S1 to S8 | `tab_supp_seeds`, `tab_supp_masked`, `tab_supp_settings`, `tab_supp_classical`, `tab_supp_smooth_control`, `tab_supp_classical_check`, `tab_supp_multiscale`, `tab_supp_field_steps` |
-| | | Tables S9 to S16 | `tab_supp_field_protocols`, `tab_supp_field_well`, `tab_supp_field_rtm`, `tab_supp_noise`, `tab_supp_operators`, `tab_supp_maxima`, `tab_supp_siamesefit`, `tab_supp_draws` |
+| Fig. 4 | `fig_analysis` | Fig. S4 | `fig_supp_field_starts` |
+| Fig. 5 | `fig_field` | Fig. S5 | `fig_supp_arrivals` |
+| Fig. 6 | `fig_field_gathers` | Fig. S6 | `fig_supp_arrival_picks` |
+| Fig. 7 | `fig_field_well` | Fig. S7 | `fig_supp_field_rtm_linear` |
+| Fig. 8 | `fig_field_rtm` | Fig. S8 | `fig_supp_rtm_gathers` |
+| Table I | `tab_cycle` | Fig. S9 | `fig_supp_noise_curves` |
+| Table II | `tab_lowcut` | Fig. S10 | `fig_lowcut_curves` |
+| Table III | `tab_ablation` | Fig. S11 | `fig_schedule_curves` |
+| Table IV | `tab_field` | Fig. S12 | `fig_supp_siamesefit` |
+| | | Tables S1 to S9 | `tab_supp_seeds`, `tab_supp_masked`, `tab_supp_settings`, `tab_supp_classical`, `tab_supp_smooth_control`, `tab_supp_classical_check`, `tab_supp_multiscale`, `tab_supp_field_starts`, `tab_supp_field_steps` |
+| | | Tables S10 to S18 | `tab_supp_field_protocols`, `tab_supp_field_well`, `tab_supp_field_rtm`, `tab_supp_field_psdm`, `tab_supp_noise`, `tab_supp_operators`, `tab_supp_maxima`, `tab_supp_siamesefit`, `tab_supp_draws` |
 
 An item whose runs are missing is skipped with a message, so the synthetic figures can be made without the field
 runs.
@@ -128,8 +132,8 @@ were run on the CPU for the article
 (`python -m utils.analysis time_shift gradients siamese --device cpu --threads 14`, about 5 h), where they are
 deterministic, and the archive holds these outputs. On the GPU they take 10 min and agree with the article to five
 or six significant digits, except the low-frequency content of the adjoint sources of the block maxima (Figs. 4 and
-S11), whose curves move by up to 0.3 percentage points. The same analyses with the filters of the other seeds and on
-the Overthrust model (Table S16) were run on the GPU.
+S12), whose curves move by up to 0.3 percentage points. The same analyses with the filters of the other seeds and on
+the Overthrust model (Table S18) were run on the GPU.
 
 ## Installation
 
@@ -165,6 +169,11 @@ keeping their names; `python -m utils.volve check` verifies their SHA-256 (also 
 | `ST0202R08_PSDM_DELTA_FIELD_DEPTH.MIG_FIN.POST_STACK.3D.JS-017534.segy` (same folder) | 69 MB | Thomsen delta of the 2008 model |
 | `checkshot_15_9_19_SR.txt` (`Seismic/VSP/Checkshots/`) | 17 kB | check-shot of well 15/9-19 SR |
 
+The depth migration of Equinor in Fig. 8 needs a sixth file,
+`ST0202R08_PZ_PSDM_FULL_OFFSET_DEPTH.MIG_FIN.POST_STACK.3D.JS-017534.segy` (`Seismic/ST0202/Stacks/`, 0.9 GB), in
+`data/volve/stacks/`; `python -m utils.volve_psdm` verifies its SHA-256 and extracts the image along the line
+(`data/volve/stacks/psdm_line.npz`).
+
 With the Volve data installed as a Databricks catalog (`<catalog>` below), the Databricks command-line interface
 copies each file, for example
 
@@ -175,6 +184,9 @@ databricks fs cp dbfs:/Volumes/<catalog>/public/volve/Seismic/VSP/Checkshots/che
 `python -m utils.volve all` then extracts the hydrophone traces of receiver line 5049 (`data/volve/line5049_sl5051.npz`,
 0.9 GB), prepares the inverted, validation and held-out shots (`data/volve/prepared/`), builds the starting models
 (`data/volve/models/`) and computes their first-arrival delays (`results/volve/first_arrival_delays.json`).
+For the migrations, `python -m utils.volve_pz all` extracts the geophone traces of the same line, calibrates them to
+the hydrophone, writes the up-going pressure and prepares its eight sets of shots (`data/volve/pz/`), together with the
+five hydrophone sets that `utils.volve` leaves out, whose records give the source wavelet.
 
 ## Licence
 

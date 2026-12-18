@@ -197,14 +197,15 @@ def flag_traces(d, factor=4.0):
     return (rms > med / factor) & (rms < med * factor) & (rms > 0)
 
 
-def prepare(stride=8, offset=0):
-    """Prepared data: every stride-th shot (in order along the line) from the offset-th. Writes
-    data/volve/prepared/volve_stride<k>[_offset<j>].npz with
+def prepare(stride=8, offset=0, line=None, out_dir=None):
+    """Prepared data: every stride-th shot (in order along the line) from the offset-th, from the line file `line`
+    (default LINE, the hydrophone; utils.volve_pz gives the up-going wavefield). Writes
+    <out_dir>/volve_stride<k>[_offset<j>].npz (default out_dir data/volve/prepared) with
         d_obs [nt, shots, 240] float32, valid [shots, 240] bool, t_direct [shots, 240] (s, direct wave in the water),
         sx [shots], gx [shots, 240] (m), g_depth [shots, 240] (water depth at the receivers, m), ffid, dt,
         vp0 [160, 561] (2008 model), water_rows [561] (rows in the water per column), dx, water_velocity,
         well_x, cs_depth, cs_twt (check-shot of well 15/9-19 SR)"""
-    z = np.load(LINE)
+    z = np.load(line or LINE)
     hyd = z['trid'] == HYDROPHONE
     ffid, gpt = z['ffid'][hyd], z['gpt'][hyd]
     s_xl, g_xl, s_il, g_il = z['s_xl'][hyd], z['g_xl'][hyd], z['s_il'][hyd], z['g_il'][hyd]
@@ -256,8 +257,9 @@ def prepare(stride=8, offset=0):
     out = dict(d_obs=d, scale=scale, valid=valid, t_direct=t_direct, sx=sx, gx=gx, g_depth=g_depth, ffid=shots, dt=dt,
                vp0=vp0.astype(np.float32), water_rows=water_rows, water_depth=wd, dx=DX, water_velocity=WATER_VELOCITY,
                well_x=WELL_X, cs_depth=cs_depth, cs_twt=cs_twt)
-    os.makedirs(os.path.dirname(PREPARED['inverted']), exist_ok=True)
-    path = os.path.join(DATA, 'prepared', 'volve_stride%d%s.npz' % (stride, '_offset%d' % offset if offset else ''))
+    out_dir = out_dir or os.path.dirname(PREPARED['inverted'])
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, 'volve_stride%d%s.npz' % (stride, '_offset%d' % offset if offset else ''))
     np.savez(path, **out)
     print('wrote %s | shots %d, nt %d, dt %.3f s, valid traces %.1f%%, source x %.0f-%.0f m, water %.0f-%.0f m'
           % (path, len(shots), nt, dt, 100 * valid.mean(), sx.min(), sx.max(), wd.min(), wd.max()))
