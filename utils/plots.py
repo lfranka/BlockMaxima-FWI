@@ -62,7 +62,7 @@ def plot_curves(metrics, title):
     return fig
 
 
-def plot_field_models(models, vmin=1450, vmax=4500, x_range=(3000, 11000), z_max=3000):
+def plot_field_models(models, vmin=1450, vmax=4700, x_range=(3000, 11000), z_max=3600):
     """Velocity models of the Volve line (dict title -> [nz, nx] in m/s) with the position of well 15/9-19 SR."""
     from utils import volve
     ix0, ix1, iz1 = int(x_range[0] / volve.DX), int(x_range[1] / volve.DX), int(z_max / volve.DX)

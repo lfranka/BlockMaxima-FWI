@@ -1,15 +1,14 @@
-"""Quick check of the code: seed 0 of the cycle-skipping test (Table I) on both models and the three field inversions
-from the horizontal velocity of the 2008 Volve model (protocol 'main', Table IV), compared with the runs of the
-article.
+"""Quick check of the code: seed 0 of the cycle-skipping test (Table I) on both models and of the three inversions of
+the Volve line, with their migrated images (Table IV), compared with the runs of the article.
 
     ./run_all.sh quick                          # the runs, in results_quick/, then this comparison
     python -m utils.quick                       # the comparison only (runs in BMFWI_RESULTS, default results/)
     python -m utils.quick --write-reference     # utils/quick_reference.json from the full results of the article
 
-The reference holds the final SNR and SSIM of each synthetic run of the article (seed 0, and the mean and standard
-deviation over its seeds) and, for each field run, the correlation with the held-out shots per band (seed 0, and the
-mean and standard deviation over its seeds) and the two-way time error at the well. Runs on the GPU are not bit-for-bit reproducible (see the README), so a new seed 0 is expected to fall close to
-the article, within the spread of its seeds, rather than to repeat it digit for digit.
+The reference holds the final SNR and SSIM of each synthetic run of the article and the values of Table IV of each field
+run, for seed 0 and as the mean and standard deviation over the seeds. Runs on the GPU are not bit-for-bit reproducible
+(see the README), so a new seed 0 is expected to fall close to the article, within the spread of its seeds, rather than
+to repeat it digit for digit.
 """
 import argparse
 import json
@@ -35,35 +34,16 @@ def synthetic(model, method, all_seeds):
     return [[float(v) for v in F.metrics(p)[-1, 3:5]] for p in (rs if all_seeds else rs[:1])]
 
 
-FIELD = ['l2', 'siamesefit', 'proposed']                                   # field runs from vh2008, protocol 'main'
-BANDS = ('3-5Hz', '3-7Hz', '3-10Hz')
-
-
-def field(all_seeds):
-    """Correlation with the held-out shots per band and two-way time error at the well (ms, epsilon conversion) of
-    the field runs from vh2008, seed 0 or every seed."""
-    held, well = F.field_summary('main'), F.field_summary('main', 'checkshot')
-    out = {}
-    for m in FIELD:
-        seeds = F.FIELD_SEEDS if all_seeds and m != 'l2' else (0,)
-        keys = [F.field_key('vh2008', m, k) for k in seeds]
-        out[m] = {'correlation': [[held[b][k]['correlation_mean'] for b in BANDS] for k in keys],
-                  'well_ms': [well[k]['epsilon_ms'] for k in keys]}
-    return out
+def statistics(values):
+    """Seed 0, and mean and sample standard deviation over the seeds, of the rows of `values` (one per seed)."""
+    v = np.array(values, float)
+    return {'seed0': v[0].tolist(), 'mean': v.mean(0).tolist(), 'n': len(v),
+            'std': (v.std(0, ddof=1) if len(v) > 1 else 0 * v[0]).tolist()}
 
 
 def write_reference():
-    ref = {'synthetic': {}, 'field': {}}
-    for m, v in field(True).items():
-        c = np.array(v['correlation'])
-        ref['field'][m] = {'seed0': c[0].tolist(), 'mean': c.mean(0).tolist(), 'n': len(c),
-                           'std': (c.std(0, ddof=1) if len(c) > 1 else 0 * c[0]).tolist(), 'well_ms': v['well_ms'][0]}
-    for model in F.MODELS:
-        ref['synthetic'][model] = {}
-        for m in SYNTHETIC:
-            v = np.array(synthetic(model, m, True))
-            ref['synthetic'][model][m] = {'seed0': v[0].tolist(), 'mean': v.mean(0).tolist(), 'n': len(v),
-                                          'std': (v.std(0, ddof=1) if len(v) > 1 else 0 * v[0]).tolist()}
+    ref = {'synthetic': {k: {m: statistics(synthetic(k, m, True)) for m in SYNTHETIC} for k in F.MODELS},
+           'field': {m: statistics([F.field_values(r) for r in F.field_runs(m)]) for m in F.field.METHODS}}
     json.dump(ref, open(REFERENCE, 'w'), indent=1)
     print('written:', REFERENCE)
 
@@ -84,24 +64,23 @@ def compare():
                                                                   r['n']) if r['n'] > 1 else 'deterministic')
             print('%-11s %-14s %-16s %6.2f  %.3f    %s' % (F.NAMES[model], label(m), new, r['seed0'][0], r['seed0'][1],
                                                          seeds))
-    print('\nVolve, protocol main, from the horizontal velocity of the 2008 model: correlation with the held-out shots '
-          'per band and two-way time error at the well (ms), this run / article seed 0 (article mean +- std over its '
-          'seeds)')
-    print('%-11s' % 'Misfit' + ''.join('%-27s' % b.replace('Hz', ' Hz') for b in BANDS) + 'Well')
-    try:
-        new = field(False)
-    except (OSError, KeyError):
-        new = {}
-    for m in FIELD:
-        r, n = ref['field'][m], new.get(m)
-        cells = []
-        for i in range(len(BANDS)):
-            c = ('%.2f' % n['correlation'][0][i] if n else '--') + ' / %.2f' % r['seed0'][i]
+    print('\nVolve line (Table IV): this run / article, seed 0 (article, mean +- standard deviation over its seeds)')
+    new = {}
+    for m in F.field.METHODS:
+        try:
+            new[m] = F.field_values(F.field.run_name(m))
+        except (OSError, KeyError):
+            pass
+    print('%-26s' % '' + ''.join('%-32s' % label(m) for m in F.field.METHODS))
+    for i, (name, fmt) in enumerate(F.FIELD_ROWS):
+        line = '%-26s' % name.replace('--', '-').replace('~', ' ')
+        for m in F.field.METHODS:
+            r = ref['field'][m]
+            cell = (fmt % new[m][i] if m in new else 'not run') + ' / ' + fmt % r['seed0'][i]
             if r['n'] > 1:
-                c += ' (%.2f +- %.2f)' % (r['mean'][i], r['std'][i])
-            cells.append(c)
-        cells.append(('%+.0f' % n['well_ms'][0] if n else '--') + ' / %+.0f' % r['well_ms'])
-        print('%-11s' % label(m) + ''.join('%-27s' % c for c in cells))
+                cell += (' (' + fmt + ' +- ' + fmt + ')') % (r['mean'][i], r['std'][i])
+            line += '%-32s' % cell
+        print(line)
 
 
 def main():

@@ -7,6 +7,9 @@ deepwave-old/build/
 deepwave-old/dist/
 deepwave-old/*.egg-info/
 
-# Volve field data (Equinor Open Data Licence, not distributed): the five input files and the files prepared from
-# them by utils.volve, about 4.6 GB
+# compiled at the first migration (utils/kirchhoff.py)
+utils/libkirchhoff.so
+
+# Volve field data (Equinor Open Data Licence, not distributed): the input files and the files prepared from them by
+# utils.volve, utils.volve_twins and utils.volve_migration, about 8 GB
 data/volve/

@@ -1,43 +1,35 @@
-"""Full-waveform inversion of the Volve line (utils.volve) with its early arrivals, and the evaluation of the models.
+"""Full-waveform inversion of the Volve line (utils.volve) with its early arrivals and reflections, and the evaluation
+of the models.
 
-For each stage (band fmin-fmax Hz):
+For each band (fmin-fmax Hz):
   1. a broadband (2-12 Hz) source wavelet is estimated in the current model by least squares,
      W = sum conj(G) D / sum |G|^2, over the early part (t < |offset| / WAVELET_VELOCITY + WAVELET_WINDOW) of the
      traces closer than WAVELET_OFFSET to the source, for every WAVELET_EVERY-th shot;
-  2. observed and modelled records pass through the same operator utils.volve.EarlyArrivals (mute at the direct wave
-     in the water, band-pass of the stage, mute GAP s before the direct wave), so only the diving waves and
-     refractions that precede the water wave are fitted;
-  3. for the corrected misfit, coloured noise matched to the pre-arrival samples of each observed record
-     (utils.misfits.noise_model) is muted like the records and added to the modelled record, and both are low-passed
-     from fmax to 1.5 fmax;
-  4. the model is updated once per shot (Adam restarted at each stage). The gradient of each shot is zeroed in the
+  2. observed and modelled records pass through the same windows, band-pass and weights (utils.volve.Windows), so only
+     the arrivals before the direct wave in the water and the reflections after the guided waves are fitted;
+  3. the model is updated once per shot (Adam restarted at each band). The gradient of each shot is zeroed in the
      water, smoothed by a Gaussian whose full width at half maximum is one wavelength of GRAD_SMOOTH_V at fmax (400,
      286 and 200 m for 3-5, 3-7 and 3-10 Hz), multiplied by the illumination mask (the receiver spread +- ILLUM_SIDE,
      above ILLUM_DEPTH, cosine tapers of ILLUM_TAPER) and clipped; after the Adam step the velocities are bounded to
      [VMIN, VMAX], kept at or above VMIN_SEDIMENT below the seabed and reset to the water velocity in the water.
-The blocks of the proposed misfit shrink from 16 to 8 and 4 samples from one stage to the next. Each shot is
+The blocks of the proposed misfit shrink from 16 to 8 and 4 samples from one band to the next. Each shot is
 propagated on the part of the model under its spread plus SURVEY_PAD on both sides.
-
-Protocols (PROTOCOLS): 'main' (3-5, 3-7 and 3-10 Hz with 30, 10 and 10 epochs; Table IV and Fig. 5), 'above4hz'
-(4-5, 4-6, 4-8 and 4-10 Hz with 8 epochs each, the data below 4 Hz left out; Table IV), 'epochs10' (10 epochs in
-each of the three bands: step grids and supplementary variants) and 'offsets' ('epochs10' with a continuation in
-offset in the first band).
 
 From a notebook:
     from utils.field import run
-    run('proposed', start='vh2008')
+    run('proposed')
 From the command line (repository root):
-    python -m utils.field --method proposed --start vh2008                    # one inversion (protocol 'main')
-    python -m utils.field --method l2 --start lin3500 --protocol epochs10 --lr 10
-    python -m utils.field heldout main                                        # evaluations (see --help)
+    python -m utils.field --method proposed                     # one inversion of the field records
+    python -m utils.field --method siamesefit --lr 10 --seed 1
+    python -m utils.field --method proposed --data twin_vti     # records simulated in the model of 2008
+    python -m utils.field validation heldout                    # evaluations (see --help)
 
 Outputs of a run (in run_dir): config.json, metrics.csv (misfit, normalized residual and correlation with the
-inverted shots per epoch), wavelet_stage<k>.npy, model_stage<k>.npy, model_final.npy and summary.json (time of the
+inverted shots per epoch), wavelet_band<k>.npy, model_band<k>.npy, model_final.npy and summary.json (time of the
 inversion and peak GPU memory).
 """
 import argparse
 import csv
-import glob
 import json
 import math
 import os
@@ -46,11 +38,12 @@ import time
 
 import numpy as np
 import torch
+from scipy.ndimage import gaussian_filter
 from scipy.signal import butter, sosfiltfilt
 
 import deepwave
 from utils import volve
-from utils.misfits import CORRECTED, Misfit, noise_model
+from utils.misfits import Misfit
 
 ORDER = 8
 PML = [0, 20, 20, 20, 0, 0]       # free surface on top, 500 m absorbing layers elsewhere
@@ -61,32 +54,19 @@ WAVELET_VELOCITY = 1485.6         # m/s, velocity of the direct arrival in the w
 WAVELET_EVERY = 10                # every n-th shot enters the wavelet estimate
 VMIN, VMAX = 1400.0, 5500.0       # m/s
 VMIN_SEDIMENT = 1500.0            # m/s, lower bound below the seabed
-CN_SEGMENT = 64                   # samples of the segments of the noise spectrum of the correction (0.256 s at 4 ms)
 GRAD_SMOOTH_V = 2000.0            # m/s
 SMOOTH_WAVELENGTHS = 1.0          # full width at half maximum of the gradient smoothing, in wavelengths
-ILLUM_SIDE, ILLUM_DEPTH, ILLUM_TAPER = 1000.0, 2500.0, 500.0   # m
-GAP = 0.15                        # s before the direct wave in the water
-ARRIVAL_BAND = (3.0, 10.0)        # Hz, band of the first-break picks
-ARRIVAL_THRESHOLD = 0.1           # first break: the envelope reaches this fraction of its maximum in the window
-ARRIVAL_BINS = tuple(range(4500, 8501, 500))   # m, offset bins of the traveltime residuals; at shorter offsets
-                                                # the first arrivals of the slow models fall in the mute, at
-                                                # longer ones only the shots at the ends of the line contribute
-BANDS3 = ((3.0, 5.0), (3.0, 7.0), (3.0, 10.0))
-PROTOCOLS = {
-    'main': dict(bands=BANDS3, epochs=(30, 10, 10), offset_ramp=None),
-    'above4hz': dict(bands=((4.0, 5.0), (4.0, 6.0), (4.0, 8.0), (4.0, 10.0)), epochs=8, offset_ramp=None),
-    'epochs10': dict(bands=BANDS3, epochs=10, offset_ramp=None),
-    # offsets up to 4 km in epochs 1-3 of the first band, up to 6.5 km in epochs 4-6, all from epoch 7
-    'offsets': dict(bands=BANDS3, epochs=10, offset_ramp={0: [(1, 4000.0), (4, 6500.0), (7, None)]}),
-}
-METHODS = ('l2', 'siamesefit', 'proposed', 'proposed_corrected')
-# Adam step (m/s) of each misfit: the best mean correlation with the validation shots in 3-10 Hz of the model
-# inverted from lin3500 with protocol 'epochs10', over the grid STEP_GRID (half of the smallest step was added when
-# the smallest won); eps 1e-8 for L2 and 1e-22 for the others
-STEPS = {'l2': 5.0, 'siamesefit': 2.0, 'proposed': 2.0, 'proposed_corrected': 1.0}
-STEP_GRID = {'l2': (0.5, 1, 2, 5, 10, 20), 'siamesefit': (0.2, 0.5, 1, 2, 5, 10, 20), 'proposed': (1, 2, 5, 10, 20),
-             'proposed_corrected': (0.5, 1, 2, 5, 10, 20)}
-OFFSET_BINS = ((1500, 3500), (3500, 5500), (5500, 7500), (7500, 9100))
+ILLUM_SIDE, ILLUM_DEPTH, ILLUM_TAPER = 1000.0, 3800.0, 500.0   # m
+BANDS = ((3.0, 5.0), (3.0, 7.0), (3.0, 10.0))
+EPOCHS = 10                       # per band
+METHODS = ('l2', 'siamesefit', 'proposed')
+# Adam step (m/s) of each misfit: the best mean correlation with the validation shots in 3-10 Hz over STEP_GRID;
+# eps 1e-8 for L2 and 1e-22 for the others
+STEPS = {'l2': 2.0, 'siamesefit': 5.0, 'proposed': 2.0}
+STEP_GRID = {'l2': (1, 2, 5), 'siamesefit': (2, 5, 10), 'proposed': (1, 2, 5)}
+SEEDS = {'l2': (0,), 'siamesefit': (0, 1, 2), 'proposed': (0, 1, 2)}     # L2 is deterministic
+# records to invert: file of the prepared shots and end of the window of the reflections (None: the whole record)
+DATA = {'field': ('inverted', volve.T_END), 'twin_iso': ('twin_iso', None), 'twin_vti': ('twin_vti', None)}
 RESULTS = os.path.join(volve.RESULTS, 'volve')
 
 
@@ -95,10 +75,13 @@ def default_step(method):
     return STEPS[method], 1e-8 if method == 'l2' else 1e-22
 
 
-def run_dir(method, start, lr=None, protocol='main', seed=0):
-    """results/volve/<protocol>/<start>/<method>_lr<step>[_seed<k>]."""
-    lr = default_step(method)[0] if lr is None else lr
-    return os.path.join(RESULTS, protocol, start, '%s_lr%g' % (method, lr) + ('_seed%d' % seed if seed else ''))
+def run_name(method, lr=None, seed=0):
+    return '%s_lr%g' % (method, default_step(method)[0] if lr is None else lr) + ('_seed%d' % seed if seed else '')
+
+
+def run_dir(method, lr=None, seed=0, data='field'):
+    """results/volve/<data>/<method>_lr<step>[_seed<k>]."""
+    return os.path.join(RESULTS, data, run_name(method, lr, seed))
 
 
 # ----------------------------------------------------------------------------- operators
@@ -112,12 +95,11 @@ def gaussian_kernel(sigma, g):
 
 def gaussian_smooth(g, sigma):
     """2D Gaussian smoothing (separable, reflecting edges) of g [nz, nx], sigma in cells."""
-    rx, kx = gaussian_kernel(sigma, g)
-    rz, kz = gaussian_kernel(sigma, g)
-    h = torch.nn.functional.pad(g[None, None], (rx, rx, 0, 0), mode='reflect')
-    h = torch.nn.functional.conv2d(h, kx.view(1, 1, 1, -1))
-    h = torch.nn.functional.pad(h, (0, 0, rz, rz), mode='reflect')
-    return torch.nn.functional.conv2d(h, kz.view(1, 1, -1, 1))[0, 0]
+    r, k = gaussian_kernel(sigma, g)
+    h = torch.nn.functional.pad(g[None, None], (r, r, 0, 0), mode='reflect')
+    h = torch.nn.functional.conv2d(h, k.view(1, 1, 1, -1))
+    h = torch.nn.functional.pad(h, (0, 0, r, r), mode='reflect')
+    return torch.nn.functional.conv2d(h, k.view(1, 1, -1, 1))[0, 0]
 
 
 def bandpass(x, fmin, fmax, dt, axis=0):
@@ -182,33 +164,29 @@ def water_mask(prep):
 
 # ----------------------------------------------------------------------------- inversion
 
-def run(method, start='vh2008', protocol='main', lr=None, eps=None, bands=None, epochs=None, offset_ramp=None,
-        max_shots=None, seed=0, out=None, verbose=True):
-    """Run one field inversion and return its metrics per epoch.
+def run(method, start='start', lr=None, eps=None, bands=BANDS, epochs=EPOCHS, data='field', max_shots=None, seed=0,
+        out=None, verbose=True):
+    """Run one inversion and return its metrics per epoch.
 
     Args:
-        method: 'l2', 'siamesefit', 'proposed' or 'proposed_corrected'
-        start: starting model, a name of utils.volve.STARTS ('vh2008', 'vp2008', 'scale95', 'scale90', 'scale85',
-            'lin3500') or a path to a .npy on the grid of the inversion
-        protocol: a name of PROTOCOLS, which sets the bands, the epochs per band and the offset continuation
+        method: 'l2', 'siamesefit' or 'proposed'
+        start: starting model, a name of data/volve/models/ ('start' is that of the article) or a path to a .npy on
+            the grid of the inversion
         lr, eps: Adam step (m/s) and eps of the velocity model (default: default_step)
-        bands, epochs, offset_ramp: override the protocol; epochs is an int or one value per band; offset_ramp is
-            {band: [(first epoch, largest offset in m or None), ...]}
+        bands, epochs: bands (Hz) and epochs in each of them
+        data: 'field', or 'twin_iso' and 'twin_vti', the records simulated in the model of 2008 without and with its
+            anisotropy (utils.volve_twins)
         max_shots: use this many shots spread along the line (tests)
         out: output folder (default: run_dir)
 
     Returns:
-        list of dicts: stage, fmax, max_offset, epoch, loss, residual, correlation, time_s
+        list of dicts: band, fmax, epoch, loss, residual, correlation, time_s
     """
     assert method in METHODS, method
     lr0, eps0 = default_step(method)
     lr = lr0 if lr is None else lr
     eps = eps0 if eps is None else eps
-    prot = PROTOCOLS[protocol]
-    bands = bands or prot['bands']
-    epochs = prot['epochs'] if epochs is None else epochs
-    offset_ramp = prot['offset_ramp'] if offset_ramp is None else offset_ramp
-    out = out or run_dir(method, os.path.splitext(os.path.basename(start))[0], lr, protocol, seed)
+    out = out or run_dir(method, lr, seed, data)
     os.makedirs(out, exist_ok=True)
 
     torch.manual_seed(seed)
@@ -217,7 +195,8 @@ def run(method, start='vh2008', protocol='main', lr=None, eps=None, bands=None, 
     torch.backends.cudnn.benchmark = False
     device = torch.device('cuda')
 
-    prep = np.load(volve.PREPARED['inverted'])
+    records, t_end = volve.PREPARED[DATA[data][0]], DATA[data][1]
+    prep = np.load(records)
     dt, dx = float(prep['dt']), volve.DX
     shots = np.arange(len(prep['sx']))
     if max_shots:
@@ -225,49 +204,32 @@ def run(method, start='vh2008', protocol='main', lr=None, eps=None, bands=None, 
     x_s, x_r = volve.geometry(prep, device)
     d_all = torch.tensor(prep['d_obs'], device=device)
     water = torch.tensor(water_mask(prep), device=device)
-    vp0 = volve.starting_model(start).astype(np.float32)
-    model = torch.nn.Parameter(torch.tensor(vp0, device=device))
+    model = torch.nn.Parameter(torch.tensor(volve.load_model(start).astype(np.float32), device=device))
 
     misfit = Misfit(method, device)
     misfit.dt = dt
-    json.dump(dict(method=method, start=start, protocol=protocol, lr=lr, eps=eps, bands=bands, epochs=epochs, gap=GAP,
-                   pre_gap=volve.PRE_GAP, mute_taper=volve.MUTE_TAPER, wavelet_band=volve.WAVELET_BAND, vmin=VMIN,
+    weights = volve.window_weights(records, t_end)
+    json.dump(dict(method=method, data=data, start=os.path.splitext(os.path.basename(start))[0], lr=lr, eps=eps,
+                   bands=bands, epochs=epochs, t_end=t_end, gain_exponent=weights['gain_exponent'],
+                   reflection_factor=weights['reflection_factor'], wavelet_band=volve.WAVELET_BAND, vmin=VMIN,
                    vmax=VMAX, vmin_sediment=VMIN_SEDIMENT, grad_smooth_v=GRAD_SMOOTH_V,
                    smooth_wavelengths=SMOOTH_WAVELENGTHS, illumination=[ILLUM_SIDE, ILLUM_DEPTH, ILLUM_TAPER],
-                   offset_ramp={str(k): v for k, v in (offset_ramp or {}).items()},
-                   cn_segment=CN_SEGMENT if method in CORRECTED else None, max_shots=max_shots, seed=seed,
-                   shots=len(shots), dt=dt, dx=dx),
+                   max_shots=max_shots, seed=seed, shots=len(shots), dt=dt, dx=dx),
               open(os.path.join(out, 'config.json'), 'w'), indent=1)
-    shots_t = torch.as_tensor(shots, device=device)
-    off_t = torch.tensor(np.abs(prep['gx'] - prep['sx'][:, None]), dtype=torch.float32, device=device)
     illum = torch.tensor(illumination_mask(prep), device=device)
     rows, t_start = [], time.time()
     for k, band in enumerate(bands):
         misfit.set_level(k)  # blocks of 16 / 2**k samples in band k (no effect for the other misfits)
-        P = volve.EarlyArrivals(prep, band, GAP, device)
+        P = volve.Windows(prep, band, device, t_end, records)
         w = broadband_wavelet(model.detach(), prep, x_s, x_r, device)
-        np.save(os.path.join(out, 'wavelet_stage%d.npy' % k), w)
+        np.save(os.path.join(out, 'wavelet_band%d.npy' % k), w)
         src = torch.tensor(w, device=device).view(-1, 1, 1)
         with torch.no_grad():
             d_obs = torch.cat([P(d_all[:, i:i + 1], i) for i in shots], 1)
-        noise = None
-        if method in CORRECTED:
-            misfit.lp_band = (band[1], 1.5 * band[1])
-            noise, cn_mask, st = noise_model(d_obs, x_s[shots_t], x_r[shots_t], src, VMAX, dt=dt, segment=CN_SEGMENT)
-            noise = noise * P.m_gap[:, shots_t]
-            stds = np.array([q['std'] for q in st])
-            if verbose:
-                print('stage %d noise model: std %.4g (%.4g-%.4g), %.1f%% noise-only samples'
-                      % (k, stds.mean(), stds.min(), stds.max(), 100 * cn_mask.float().mean().item()), flush=True)
-        ramp = (offset_ramp or {}).get(k)
         sigma = SMOOTH_WAVELENGTHS * GRAD_SMOOTH_V / band[1] / (2 * math.sqrt(2 * math.log(2))) / dx
         optimizer = torch.optim.Adam([{'params': model, 'lr': lr, 'betas': (0.5, 0.99), 'eps': eps}])
-        for epoch in range(1, (epochs[k] if isinstance(epochs, (list, tuple)) else epochs) + 1):
+        for epoch in range(1, epochs + 1):
             e_loss, e_res, e_ref, e_corr = 0.0, 0.0, 0.0, 0.0
-            max_off = None
-            for e0, mo in (ramp or []):
-                if epoch >= e0:
-                    max_off = mo
             for j, i in enumerate(shots):
                 optimizer.zero_grad()
                 if misfit.net is not None:
@@ -275,12 +237,7 @@ def run(method, start='vh2008', protocol='main', lr=None, eps=None, bands=None, 
                     misfit.net.zero_grad()
                 d_sim = P(propagator(model, dx)(src, x_s[i:i + 1], x_r[i:i + 1], dt), i)
                 d_i = d_obs[:, j:j + 1]
-                n_i = noise[:, j:j + 1] if noise is not None else None
-                if max_off:
-                    keep = (off_t[i] <= max_off).float().view(1, 1, -1)
-                    d_sim, d_i = d_sim * keep, d_i * keep
-                    n_i = n_i * keep if n_i is not None else None
-                loss = misfit(d_i, d_sim, noise=n_i) if n_i is not None else misfit(d_i, d_sim)
+                loss = misfit(d_i, d_sim)
                 loss.backward()
                 if misfit.net_optimizer is not None:
                     misfit.net_optimizer.step()
@@ -303,14 +260,14 @@ def run(method, start='vh2008', protocol='main', lr=None, eps=None, bands=None, 
                     e_res += torch.sum((ds - d_i) ** 2).item()
                     e_ref += torch.sum(d_i ** 2).item()
                     e_corr += (torch.sum(ds * d_i) / (ds.norm() * d_i.norm() + 1e-30)).item()
-            row = {'stage': k, 'fmax': band[1], 'max_offset': max_off or 0, 'epoch': epoch, 'loss': e_loss / len(shots),
-                   'residual': e_res / e_ref, 'correlation': e_corr / len(shots), 'time_s': time.time() - t_start}
+            row = {'band': k, 'fmax': band[1], 'epoch': epoch, 'loss': e_loss / len(shots), 'residual': e_res / e_ref,
+                   'correlation': e_corr / len(shots), 'time_s': time.time() - t_start}
             rows.append(row)
             if verbose:
-                print('stage %d (%g-%g Hz) epoch %d: loss %.5g residual %.4f correlation %.4f  %.0f s'
+                print('band %d (%g-%g Hz) epoch %d: loss %.5g residual %.4f correlation %.4f  %.0f s'
                       % (k, band[0], band[1], epoch, row['loss'], row['residual'], row['correlation'], row['time_s']),
                       flush=True)
-        np.save(os.path.join(out, 'model_stage%d.npy' % k), model.detach().cpu().numpy())
+        np.save(os.path.join(out, 'model_band%d.npy' % k), model.detach().cpu().numpy())
         with open(os.path.join(out, 'metrics.csv'), 'w', newline='') as f:
             wr = csv.DictWriter(f, fieldnames=list(rows[0]))
             wr.writeheader()
@@ -323,76 +280,206 @@ def run(method, start='vh2008', protocol='main', lr=None, eps=None, bands=None, 
     return rows
 
 
-# ----------------------------------------------------------------------------- evaluation
+# ----------------------------------------------------------------------------- evaluation: fit to the other shots
 
 def run_key(path):
-    """Key of a model in the evaluation summaries: <start>/<method>_lr<step>[_seed<k>] for the model_final.npy of a
-    run, or the name of a starting model."""
-    if path in volve.STARTS:
-        return path
-    return '/'.join(os.path.normpath(os.path.dirname(path)).split(os.sep)[-2:])
+    """Key of a model in the evaluations: the name of the run for a model_final.npy, or the name of the model."""
+    return os.path.basename(os.path.dirname(os.path.abspath(path))) if path.endswith('.npy') else path
 
 
-def protocol_runs(protocol):
-    """Final models of the finished runs of a protocol with the default step of their misfit (the other steps of the
-    grids are evaluated on the validation shots only)."""
-    out = []
-    for path in sorted(glob.glob(os.path.join(RESULTS, protocol, '*', '*', 'model_final.npy'))):
-        method, rest = os.path.basename(os.path.dirname(path)).rsplit('_lr', 1)
-        if method in STEPS and float(rest.split('_seed')[0]) == STEPS[method]:
-            out.append(path)
-    return out
+def finished(names):
+    """Final models of the runs of the field records that have finished, among the names of runs `names`."""
+    paths = [os.path.join(RESULTS, 'field', n, 'model_final.npy') for n in names]
+    return [p for p in paths if os.path.exists(p)]
 
 
-def shot_fit(models, out, data='heldout', bands=BANDS3, device='cuda'):
-    """Fit of each model (a name of utils.volve.STARTS or the path of a model_final.npy) to the shots of `data`:
-    'heldout' (halfway between the inverted ones, evaluation only) or 'validation' (two shots from them, selection of
-    the step). A broadband wavelet is estimated in the model, the records pass through EarlyArrivals of each band, and
-    the correlation is averaged over the shots (correlation_mean) and taken over all traces of each offset bin
-    (by_offset). Writes <out>/<data>_summary.json, {band: {key: ...}}, keeping the entries already there."""
+def selected_runs():
+    """Names of the runs with the default step of each misfit, every seed."""
+    return [run_name(m, seed=k) for m in METHODS for k in SEEDS[m]]
+
+
+def shot_fit(models, out, data='heldout', bands=BANDS, device='cuda'):
+    """Fit of each model ('start', 'reference' or the path of a model_final.npy) to the shots of `data`: 'heldout'
+    (halfway between the inverted ones, evaluation only) or 'validation' (two shots from them, selection of the step).
+    A broadband wavelet is estimated in the model, the records pass through Windows in each band, and the normalized
+    correlation at zero lag is computed for every shot. Writes <out>/<data>_summary.json, {band: {key:
+    {'correlation_mean', 'by_shot'}}}, keeping the entries already there."""
     os.makedirs(out, exist_ok=True)
     path_out = os.path.join(out, '%s_summary.json' % data)
     summary = json.load(open(path_out)) if os.path.exists(path_out) else {}
     prep = np.load(volve.PREPARED[data])
     dt = float(prep['dt'])
     x_s, x_r = volve.geometry(prep, device)
-    off = np.abs(prep['gx'] - prep['sx'][:, None])
     d_all = torch.tensor(prep['d_obs'], device=device)
+    operators = [volve.Windows(prep, band, device) for band in bands]
     for spec in models:
-        name = run_key(spec)
-        m = torch.tensor(volve.starting_model(spec).astype(np.float64).astype(np.float32), device=device)
-        src = torch.tensor(broadband_wavelet(m, prep, x_s, x_r, device), device=device).view(-1, 1, 1)
-        with torch.no_grad():
-            sims = [propagator(m, volve.DX)(src, x_s[i:i + 1], x_r[i:i + 1], dt) for i in range(len(off))]
-        for band in bands:
-            P = volve.EarlyArrivals(prep, band, GAP, device)
-            cs, num, n1, n2 = [], np.zeros(len(OFFSET_BINS)), np.zeros(len(OFFSET_BINS)), np.zeros(len(OFFSET_BINS))
+        sims = simulate(spec, prep, x_s, x_r, device)
+        for band, P in zip(bands, operators):
+            cs = []
             with torch.no_grad():
-                for i, s_ in enumerate(sims):
-                    ds = P(s_, i)[:, 0].double().cpu().numpy()
-                    do = P(d_all[:, i:i + 1], i)[:, 0].double().cpu().numpy()
-                    cs.append((ds * do).sum() / (np.linalg.norm(ds) * np.linalg.norm(do) + 1e-30))
-                    for k, b in enumerate(OFFSET_BINS):
-                        s = (off[i] >= b[0]) & (off[i] < b[1])
-                        num[k] += (ds[:, s] * do[:, s]).sum()
-                        n1[k] += (ds[:, s] ** 2).sum()
-                        n2[k] += (do[:, s] ** 2).sum()
+                for i, s in enumerate(sims):
+                    ds, do = (P(q, i)[:, 0].double().cpu().numpy() for q in (s, d_all[:, i:i + 1]))
+                    cs.append(float((ds * do).sum() / (np.linalg.norm(ds) * np.linalg.norm(do) + 1e-30)))
             tag = '%g-%gHz' % band
-            summary.setdefault(tag, {})[name] = {
-                'correlation_mean': float(np.mean(cs)),
-                'by_offset': {'%d-%d m' % b: float(num[k] / np.sqrt(n1[k] * n2[k] + 1e-30))
-                              for k, b in enumerate(OFFSET_BINS)}}
-            print('%-9s %-36s correlation %.3f' % (tag, name, np.mean(cs)), flush=True)
+            summary.setdefault(tag, {})[run_key(spec)] = {'correlation_mean': float(np.mean(cs)), 'by_shot': cs}
+            print('%-9s %-24s correlation %.3f' % (tag, run_key(spec), np.mean(cs)), flush=True)
         json.dump(summary, open(path_out, 'w'), indent=1)
     return summary
 
 
-def twt_error(model, param, depth=2000.0, interval=250.0):
-    """Two-way time (s) of a model minus that of the check-shot of well 15/9-19 SR, at the level of the check-shot
-    closest to `depth` (2.06 km). The model is converted to vertical velocity by dividing it by sqrt(1 + 2 param),
-    param the epsilon or the delta of the 2008 model, in its column at the well; the check-shot is taken at levels
-    about `interval` m apart from its first level below the seabed, and the time of the model is integrated over 1 m
-    steps between them."""
+def simulate(spec, prep, x_s, x_r, device='cuda', shots=None):
+    """Records [nt, 1, nrec] of the shots of prep in a model, with the broadband wavelet estimated in it."""
+    m = np.where(water_mask(prep), volve.WATER_VELOCITY, volve.load_model(spec))
+    m = torch.tensor(m.astype(np.float32), device=device)
+    src = torch.tensor(broadband_wavelet(m, prep, x_s, x_r, device), device=device).view(-1, 1, 1)
+    with torch.no_grad():
+        return [propagator(m, volve.DX)(src, x_s[i:i + 1], x_r[i:i + 1], float(prep['dt']))
+                for i in (range(len(x_s)) if shots is None else shots)]
+
+
+def validation():
+    """Correlation of the start and of the runs of the step grids (seed 0) with the validation shots."""
+    grid = [run_name(m, lr) for m in METHODS for lr in STEP_GRID[m]]
+    shot_fit(['start'] + finished(grid), os.path.join(RESULTS, 'field'), 'validation')
+
+
+def heldout():
+    """Correlation of the start, of the reference and of the runs with the default steps with the held-out shots."""
+    shot_fit(['start', 'reference'] + finished(selected_runs()), os.path.join(RESULTS, 'field'))
+
+
+def gathers(device='cuda'):
+    """Records of Fig. 6: the held-out shot whose correlations of the start and of the three runs of seed 0 are the
+    closest to their means, observed and simulated, after Windows in 3-10 Hz -> results/volve/gathers.npz."""
+    keys = ['start'] + [run_name(m) for m in METHODS]
+    fit = json.load(open(os.path.join(RESULTS, 'field', 'heldout_summary.json')))['3-10Hz']
+    c = np.array([fit[k]['by_shot'] for k in keys])
+    i = int(((c - c.mean(1, keepdims=True)) ** 2).mean(0).argmin())
+    prep = np.load(volve.PREPARED['heldout'])
+    x_s, x_r = volve.geometry(prep, device)
+    P = volve.Windows(prep, BANDS[-1], device)
+    view = lambda d: P(d, i)[:, 0].cpu().numpy()
+    sims = {k: view(simulate(k if k == 'start' else finished([k])[0], prep, x_s, x_r, device, [i])[0]) for k in keys}
+    np.savez(os.path.join(RESULTS, 'gathers.npz'), shot=i, dt=prep['dt'], sx=prep['sx'], gx=prep['gx'][i],
+             valid=prep['valid'][i], observed=view(torch.tensor(prep['d_obs'][:, i:i + 1], device=device)), **sims)
+    print('held-out shot %d, source at %.2f km, correlations %s' % (i + 1, prep['sx'][i] / 1e3, c[:, i].round(2)))
+
+
+# ----------------------------------------------------------------------------- evaluation: checks on the arrivals
+
+def start_check(device='cuda'):
+    """Lag of the early arrivals simulated in the start behind those of the validation shots in 3-5 Hz, from the best
+    correlation of each trace up to 0.4 s, and share of the traces beyond 1.5 km whose lag exceeds 125 ms, half a
+    period at 4 Hz -> results/volve/start_check.json."""
+    prep = np.load(volve.PREPARED['validation'])
+    dt = float(prep['dt'])
+    x_s, x_r = volve.geometry(prep, device)
+    off = np.abs(prep['gx'] - prep['sx'][:, None])
+    P = volve.Windows(prep, BANDS[0], device, reflections=False)
+    n, nl = 2 * prep['d_obs'].shape[0], int(.4 / dt)
+    lag, use = np.zeros(off.shape), np.zeros(off.shape, bool)
+    for i, s in enumerate(simulate('start', prep, x_s, x_r, device)):
+        a = P(s, i)[:, 0].cpu().numpy()
+        b = P(torch.tensor(prep['d_obs'][:, i:i + 1], device=device), i)[:, 0].cpu().numpy()
+        c = np.fft.irfft(np.fft.rfft(a, n, axis=0) * np.conj(np.fft.rfft(b, n, axis=0)), n, axis=0)
+        lag[i] = (np.concatenate([c[-nl:], c[:nl + 1]]).argmax(0) - nl) * dt
+        use[i] = (np.abs(a).max(0) > 0) & (np.abs(b).max(0) > 0) & prep['valid'][i]
+    out = {}
+    for lo, hi in ((1500, 3500), (3500, 5500), (5500, 7500), (7500, 9100), (1500, 9100)):
+        q = use & (off >= lo) & (off < hi)
+        out['%d-%d m' % (lo, hi)] = {'skipped': float((np.abs(lag[q]) > .125).mean()),
+                                     'median_lag_ms': float(1e3 * np.median(lag[q])), 'traces': int(q.sum())}
+        print('offsets %d-%d m: %.0f%% of %d traces with a lag above 125 ms' % (
+            lo, hi, 100 * out['%d-%d m' % (lo, hi)]['skipped'], q.sum()), flush=True)
+    json.dump(out, open(os.path.join(RESULTS, 'start_check.json'), 'w'), indent=1)
+
+
+def reflection_check(device='cuda'):
+    """Delay of the deep reflection of the field records (1.7-3 s, offsets of 0.2 to 1.2 km, 3-5 Hz) behind the one
+    simulated in the horizontal and in the vertical velocity of the model of 2008, from the mean correlation of the
+    traces of every third inverted shot -> results/volve/reflection_check.json."""
+    prep = np.load(volve.PREPARED['inverted'])
+    dt, nt = float(prep['dt']), prep['d_obs'].shape[0]
+    x_s, x_r = volve.geometry(prep, device)
+    shots = np.arange(0, len(x_s), 3)
+    off, td = np.abs(prep['gx'] - prep['sx'][:, None])[shots], prep['t_direct'][shots]
+    t = (np.arange(nt) * dt)[:, None, None]
+    rise = lambda q: .5 - .5 * np.cos(np.pi * np.clip(q, 0, 1))
+    pre = rise((t - td - .2) / .15)
+    w = rise((t - np.maximum(1.7, td + .35 + .12 * off / 1000)) / .15) * rise((3. - t) / .15)
+    w = w * (prep['valid'][shots] & (off >= 200) & (off < 1200))
+    unit = lambda q: q / (np.sqrt((q ** 2).sum(0)) + 1e-20)
+    n, out = int(.3 / dt), {}
+    for name, key in (('reference', 'horizontal'), ('cable_v0', 'vertical')):
+        sim = torch.cat(simulate(name, prep, x_s, x_r, device, shots), 1).cpu().numpy()
+        a, b = (bandpass(q * pre, *BANDS[0], dt) * w for q in (sim, prep['d_obs'][:, shots]))
+        live = (a ** 2).sum(0) > 0
+        a, b = unit(a[:, live]), unit(b[:, live])
+        c = np.fft.irfft((np.fft.rfft(a, 2 * nt, axis=0) * np.conj(np.fft.rfft(b, 2 * nt, axis=0))).mean(1), 2 * nt)
+        c = np.concatenate([c[-n:], c[:n + 1]])
+        out[key] = {'delay_ms': float(1e3 * dt * (n - c.argmax())), 'correlation': float(c.max())}
+        print('observed reflection %.0f ms after the one of the %s velocity of 2008' % (out[key]['delay_ms'], key),
+              flush=True)
+    json.dump(out, open(os.path.join(RESULTS, 'reflection_check.json'), 'w'), indent=1)
+
+
+# ----------------------------------------------------------------------------- evaluation: velocities
+
+X_RANGE = (3500., 10500.)         # m, part of the line of the measures
+LAYER_DEPTHS = (2400., 3200.)     # m, where the maximum of the mean profile is searched
+
+
+def measures(model, reference):
+    """Measures of a model [nz, nx] against the reference between 3.5 and 10.5 km along the line (m/s and km): RMS of
+    the difference smoothed over 500 m at 0.2-2 and 2.3-3.3 km, maximum of the mean profile at 2.4-3.2 km (the
+    high-velocity layer) and its depth, RMS departure from the mean profile at 0.2-2 km, and median depth of the
+    largest increase of the velocity below 2.3 km (the top of the layer)."""
+    x, z = np.arange(volve.NX) * volve.DX, np.arange(volve.NZ) * volve.DX
+    cx = (x >= X_RANGE[0]) & (x <= X_RANGE[1])
+    rows = lambda a, b: (z >= a) & (z < b)
+    smooth = gaussian_filter(model - reference, 500. / 2.3548 / volve.DX)
+    rms = lambda q: float(np.sqrt((q ** 2).mean()))
+    profile = model[:, cx].mean(1)
+    layer, deep = rows(*LAYER_DEPTHS), np.where(rows(2300., 3500.))[0]
+    increase = np.gradient(gaussian_filter(model, (1.5, 6)), axis=0)[deep].argmax(0)
+    return {'error_shallow': rms(smooth[rows(200., 2000.)][:, cx]),
+            'error_layer': rms(smooth[rows(2300., 3300.)][:, cx]),
+            'layer_velocity': float(profile[layer].max()),
+            'layer_depth_km': float(z[layer][profile[layer].argmax()] / 1e3),
+            'lateral_variation': rms((model - profile[:, None])[rows(200., 2000.)][:, cx]),
+            'layer_top_km': float(np.median(z[deep][increase][cx]) / 1e3)}
+
+
+def amplitude_ratio(row):
+    """Norm of the simulated over that of the observed records in an epoch, from its residual and correlation."""
+    e, c = float(row['residual']), float(row['correlation'])
+    return c + math.sqrt(max(c * c - 1 + e, 0))
+
+
+def models_measures():
+    """measures() of the reference, the start, the runs with the default steps and the two inversions of simulated
+    records, and amplitude_ratio in the first and last epochs of the first band -> results/volve/measures.json."""
+    reference = volve.load_model('reference').astype(float)
+    twins = {d: os.path.join(run_dir('proposed', data=d), 'model_final.npy') for d in ('twin_iso', 'twin_vti')}
+    paths = {'reference': 'reference', 'start': 'start', **{run_key(p): p for p in finished(selected_runs())},
+             **{d: p for d, p in twins.items() if os.path.exists(p)}}
+    out = {}
+    for key, path in paths.items():
+        out[key] = measures(volve.load_model(path).astype(float), reference)
+        if path.endswith('.npy'):
+            rows = list(csv.DictReader(open(os.path.join(os.path.dirname(path), 'metrics.csv'))))
+            out[key]['amplitude_ratio'] = [amplitude_ratio(rows[k]) for k in (0, EPOCHS - 1)]
+        print('%-20s layer %.0f m/s from %.2f km, error %.0f (0.2-2 km) and %.0f m/s (2.3-3.3 km), lateral variation '
+              '%.0f m/s' % ((key,) + tuple(out[key][k] for k in ('layer_velocity', 'layer_top_km', 'error_shallow',
+                                                                 'error_layer', 'lateral_variation'))))
+    json.dump(out, open(os.path.join(RESULTS, 'measures.json'), 'w'), indent=1)
+
+
+def interval_velocities(model=None, interval=250.0):
+    """Depths (m) of the levels of the check-shot of well 15/9-19 SR about `interval` m apart, from the first one below
+    the seabed (84 m), and its interval velocities (m/s), or those of a model [nz, nx] at the well between the same
+    levels, converted to vertical velocity by dividing it by sqrt(1 + 2 epsilon) of the model of 2008. The vertical
+    time of the model is integrated in 1 m steps."""
     zc, tc = volve.read_checkshot()
     keep = zc >= 84.0
     zc, tc = zc[keep], tc[keep]
@@ -400,130 +487,33 @@ def twt_error(model, param, depth=2000.0, interval=250.0):
     for k in range(1, len(zc)):
         if zc[k] - zc[levels[-1]] >= interval:
             levels.append(k)
-    zl, tl = zc[levels], tc[levels]
+    zl, t = zc[levels], tc[levels]
+    if model is not None:
+        v = vertical_velocity(model)
+        zf = np.arange(zl[0], zl[-1] + 1.0, 1.0)
+        slow = 1.0 / np.interp(zf, np.arange(volve.NZ) * volve.DX, v)
+        t = np.interp(zl, zf, np.concatenate([[0], np.cumsum(0.5 * (slow[1:] + slow[:-1]))]) * 2)
+    return zl, 2 * np.diff(zl) / np.diff(t)
+
+
+def vertical_velocity(model):
+    """Column of a model at the well divided by sqrt(1 + 2 epsilon) of the model of 2008."""
     col = int(round(volve.WELL_X / volve.DX))
-    v = np.asarray(model, np.float64)[:, col] / np.sqrt(1 + 2 * np.asarray(param, np.float64)[:, col])
-    zf = np.arange(zl[0], zl[-1] + 1.0, 1.0)
-    slow = 1.0 / np.interp(zf, np.arange(volve.NZ) * volve.DX, v)
-    tf = np.concatenate([[0], np.cumsum(0.5 * (slow[1:] + slow[:-1]))]) * 2   # two-way, 1 m steps
-    t_lev = np.interp(zl, zf, tf)
-    k = 1 + int(np.argmin(np.abs(zl[1:] - depth)))
-    return float((t_lev[k] - t_lev[0]) - (tl[k] - tl[0]))
+    return model[:, col] / np.sqrt(1 + 2 * volve.load_model('cable_epsilon').astype(np.float64)[:, col])
 
 
-def well(models, out):
-    """Two-way time errors (ms) at 2.06 km and at 1.03 km (the first level of the check-shot below 84 m) of each
-    model against the check-shot, with the epsilon and with the delta conversion (twt_error). Writes
-    <out>/checkshot_summary.json, {key: {'epsilon_ms', 'delta_ms', 'epsilon_1km_ms', 'delta_1km_ms'}}, keeping the
-    entries already there."""
-    os.makedirs(out, exist_ok=True)
-    path_out = os.path.join(out, 'checkshot_summary.json')
-    summary = json.load(open(path_out)) if os.path.exists(path_out) else {}
-    eps = np.load(os.path.join(volve.MODELS_DIR, 'eps2008.npy'))
-    dlt = np.load(os.path.join(volve.MODELS_DIR, 'delta2008.npy'))
-    for spec in models:
-        m = volve.starting_model(spec).astype(np.float64)
-        e = summary[run_key(spec)] = {'epsilon_ms': 1000 * twt_error(m, eps), 'delta_ms': 1000 * twt_error(m, dlt),
-                                      'epsilon_1km_ms': 1000 * twt_error(m, eps, 1000.0),
-                                      'delta_1km_ms': 1000 * twt_error(m, dlt, 1000.0)}
-        print('%-36s two-way time error at 1.03 / 2.06 km: %+.0f / %+.0f ms (epsilon), %+.0f / %+.0f ms (delta)'
-              % (run_key(spec), e['epsilon_1km_ms'], e['epsilon_ms'], e['delta_1km_ms'], e['delta_ms']), flush=True)
-    json.dump(summary, open(path_out, 'w'), indent=1)
-    return summary
-
-
-def first_breaks(d, prep, P, shot):
-    """First-break times (s) of the traces of one shot, d [nt, 1, nrec]: the first sample at which the envelope of
-    P d (EarlyArrivals in ARRIVAL_BAND, muted GAP s before the direct wave) reaches ARRIVAL_THRESHOLD of its maximum
-    before the mute; -1 on flagged traces. The same picker is applied to observed and simulated records."""
-    from scipy.signal import hilbert
-    dt = float(prep['dt'])
-    x = P(d, shot)[:, 0].double().cpu().numpy()
-    nt = x.shape[0]
-    env = np.abs(hilbert(x, N=2 * nt, axis=0))[:nt]          # zero padding: no wrap-around of the late arrivals
-    i_end = np.floor((prep['t_direct'][shot] - GAP - volve.MUTE_TAPER) / dt).astype(int)
-    t = np.full(x.shape[1], -1.0)
-    for r in range(x.shape[1]):
-        if prep['valid'][shot, r] and i_end[r] > 0:
-            e = env[:i_end[r] + 1, r]
-            if e.max() > 0:
-                t[r] = np.argmax(e >= ARRIVAL_THRESHOLD * e.max()) * dt
-    return t
-
-
-def arrival_stats(res, ok, off):
-    """Median and quartiles of the residuals res [shot, receiver] (ms) over the traces ok, in the offset bins
-    ARRIVAL_BINS of the offsets off (m); bins with fewer than 10 traces are left out."""
-    bins = np.asarray(ARRIVAL_BINS, float)
-    k_bin = np.digitize(off, bins) - 1
-    stats = {'offset_m': [], 'median_ms': [], 'q25_ms': [], 'q75_ms': [], 'traces': []}
-    for b in range(len(bins) - 1):
-        sel = ok & (k_bin == b)
-        if sel.sum() < 10:
-            continue
-        q25, q50, q75 = np.percentile(res[sel], [25, 50, 75])
-        for key, v in zip(stats, (0.5 * (bins[b] + bins[b + 1]), q50, q25, q75, int(sel.sum()))):
-            stats[key].append(float(v) if key != 'traces' else v)
-    return stats
-
-
-def first_arrivals(models, out, data='heldout', device='cuda'):
-    """Traveltime residuals of the first arrivals of each model (a name of utils.volve.STARTS or the path of a
-    model_final.npy): first break of the simulated record minus that of the observed record (first_breaks), trace by
-    trace, positive when the model is slow, and their quartiles in the offset bins ARRIVAL_BINS. The simulated
-    records use the broadband wavelet estimated in the model, as in shot_fit. Writes
-    <out>/first_arrivals_summary.json, {key: {'offset_m', 'median_ms', 'q25_ms', 'q75_ms', 'traces'}} (one value
-    per bin, centre of the bin in offset_m), keeping the entries already there, and the picks of every trace in
-    <out>/first_arrivals_picks.npz (t_obs [shot, receiver] and one array per key, in s; not in the results archive,
-    as they come from the field data)."""
-    os.makedirs(out, exist_ok=True)
-    path_out = os.path.join(out, 'first_arrivals_summary.json')
-    summary = json.load(open(path_out)) if os.path.exists(path_out) else {}
-    prep = np.load(volve.PREPARED[data])
-    dt = float(prep['dt'])
-    x_s, x_r = volve.geometry(prep, device)
-    off = np.abs(prep['gx'] - prep['sx'][:, None])
-    d_all = torch.tensor(prep['d_obs'], device=device)
-    P = volve.EarlyArrivals(prep, ARRIVAL_BAND, GAP, device)
-    with torch.no_grad():
-        t_obs = np.array([first_breaks(d_all[:, i:i + 1], prep, P, i) for i in range(len(off))])
-    path_picks = os.path.join(out, 'first_arrivals_picks.npz')
-    picks = dict(np.load(path_picks)) if os.path.exists(path_picks) else {}
-    picks['t_obs'] = t_obs
-    for spec in models:
-        name = run_key(spec)
-        m = torch.tensor(volve.starting_model(spec).astype(np.float64).astype(np.float32), device=device)
-        src = torch.tensor(broadband_wavelet(m, prep, x_s, x_r, device), device=device).view(-1, 1, 1)
-        with torch.no_grad():
-            t_sim = np.array([first_breaks(propagator(m, volve.DX)(src, x_s[i:i + 1], x_r[i:i + 1], dt), prep, P, i)
-                              for i in range(len(off))])
-        res = 1000 * (t_sim - t_obs)
-        ok = (t_obs >= 0) & (t_sim >= 0)
-        summary[name] = stats = arrival_stats(res, ok, off)
-        print('%-36s median first-arrival residual %s ms' % (name, ' '.join('%+.0f' % v for v in stats['median_ms'])),
-              flush=True)
-        json.dump(summary, open(path_out, 'w'), indent=1)
-        picks[name] = t_sim
-        np.savez(path_picks, **picks)
-    return summary
-
-
-EVALUATIONS = """
-Evaluations (positional arguments, after the runs):
-    python -m utils.field heldout <protocol>      fit to the held-out shots of every finished run of the protocol
-    python -m utils.field heldout starts          fit of the starting models to the held-out shots
-    python -m utils.field validation              fit to the validation shots of the step grids (lin3500, epochs10)
-    python -m utils.field well <protocol>|starts  two-way time errors at well 15/9-19 SR
-    python -m utils.field arrivals <protocol>|starts  first-arrival traveltime residuals on the held-out shots
-"""
+EVALUATIONS = {'validation': validation, 'heldout': heldout, 'gathers': gathers, 'start': start_check,
+               'reflections': reflection_check, 'measures': models_measures}
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__ + EVALUATIONS, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('evaluation', nargs='*', help='heldout|well|arrivals <protocol>|starts, or validation')
-    p.add_argument('--method', choices=list(METHODS))
-    p.add_argument('--start', default='vh2008', help='name of utils.volve.STARTS or path to a .npy')
-    p.add_argument('--protocol', default='main', choices=list(PROTOCOLS))
+    lines = '\n'.join('  %-12s %s' % (k, ' '.join(f.__doc__.split())) for k, f in EVALUATIONS.items())
+    p = argparse.ArgumentParser(description=__doc__ + '\nEvaluations, after the runs:\n' + lines,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('evaluation', nargs='*', help='evaluations to run, in order: ' + ', '.join(EVALUATIONS))
+    p.add_argument('--method', choices=METHODS)
+    p.add_argument('--start', default='start', help='name in data/volve/models/ or path to a .npy')
+    p.add_argument('--data', default='field', choices=list(DATA))
     p.add_argument('--lr', type=float, default=None)
     p.add_argument('--eps', type=float, default=None)
     p.add_argument('--max-shots', type=int, default=None, help='test: use this many shots spread along the line')
@@ -531,32 +521,19 @@ def main():
     p.add_argument('--out', default=None)
     p.add_argument('--skip-existing', action='store_true', help='do nothing if the run folder has model_final.npy')
     a = p.parse_args()
+    if set(a.evaluation) - set(EVALUATIONS):
+        p.error('unknown evaluation: %s' % ' '.join(a.evaluation))
     if a.evaluation:
-        kind, target = a.evaluation[0], (a.evaluation[1:] or [None])[0]
-        if kind == 'validation':
-            models = [m for m in sorted(glob.glob(os.path.join(RESULTS, 'epochs10', 'lin3500', '*', 'model_final.npy')))
-                      if '_seed' not in m]
-            shot_fit(models, os.path.join(RESULTS, 'epochs10'), data='validation')
-        elif kind in ('heldout', 'well', 'arrivals') and target:
-            models = list(volve.STARTS) if target == 'starts' else protocol_runs(target)
-            out = os.path.join(RESULTS, target)
-            if kind == 'heldout':
-                shot_fit(models, out)
-            elif kind == 'well':
-                well(models, out)
-            else:
-                first_arrivals(models, out)
-        else:
-            p.error('unknown evaluation: %s' % ' '.join(a.evaluation))
+        for name in a.evaluation:
+            EVALUATIONS[name]()
         return
     if not a.method:
         p.error('--method is required for an inversion')
-    lr = default_step(a.method)[0] if a.lr is None else a.lr
-    out = a.out or run_dir(a.method, os.path.splitext(os.path.basename(a.start))[0], lr, a.protocol, a.seed)
+    out = a.out or run_dir(a.method, a.lr, a.seed, a.data)
     if a.skip_existing and os.path.exists(os.path.join(out, 'model_final.npy')):
         print('done:', out)
         return
-    run(a.method, a.start, a.protocol, a.lr, a.eps, max_shots=a.max_shots, seed=a.seed, out=out)
+    run(a.method, a.start, a.lr, a.eps, data=a.data, max_shots=a.max_shots, seed=a.seed, out=out)
 
 
 if __name__ == '__main__':
